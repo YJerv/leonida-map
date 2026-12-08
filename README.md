@@ -46,7 +46,15 @@ Search and a selected chip list the nearest places first, measuring from your lo
 
 ## Data
 
-`scripts/build_data.py` reads the public place list from [YJerv/gta6-tracker](https://github.com/YJerv/gta6-tracker) (`cursor/gta6-tracker-pwa-f0de`) and the place-name positions from [GTAVIMap’s regions.json](https://jeanropke.github.io/GTAVIMap/data/gtavi/regions.json). It writes `data/places.json` and `data/labels.json`. The running site uses those files and does not ship the tracker’s interface code. Approximate area shapes are kept in `data/areas.json` for later, and are not drawn.
+**Map and location data: GTAVIMap by jeanropke.** Retrieved 8 December 2026.
+
+`scripts/import_gtavi_roads.py` reads the road graph and road shapes the live GTAVIMap site loads (`road-graph-Dhj4WgOI.json`, `road-shapes-4ZnwQPg4.json`, retrieved 8 December 2026) and writes `data/vector/roads.json` in this map’s coordinates. The graph has no lane, speed or width field. `scripts/measure_widths.py` measures the painted carriageway on the zoom-16 day tiles. The long tan corridors with interchanges, and the Keys causeway, are the motorways. Other graph lines are the far and mid zoom streets. From about zoom 14.3 the map cross-fades to carriageway polygons traced from the pale road paint (`roads-surface.json`, `scripts/trace_close.py`).
+
+Tan paint beside buildings is a railway, not a road. The same script reduces it to a centre line with ties (`rail.json`, `rail-ticks.json`) and drops fragments shorter than about 150 m.
+
+GTAVIMap’s other JSON files are place points and region labels (`data/datasets.json`, `data/gtavi/regions.json`, and the marker files). It does not load coastline, water, park, urban or building polygons. Those layers are traced from the day tiles: land and water (`land-*.json`, water IoU 98.7%), parks (`green-*.json`), a light urban tint (`urban-*.json`), and building footprints (`buildings.json`, fill `#DADDE2`, outline `#C3C8CF`).
+
+`scripts/build_data.py` reads the public place list from [YJerv/gta6-tracker](https://github.com/YJerv/gta6-tracker) (`cursor/gta6-tracker-pwa-f0de`) and the place-name positions from [GTAVIMap’s regions.json](https://jeanropke.github.io/GTAVIMap/data/gtavi/regions.json). It writes `data/places.json` and `data/labels.json`. The running site uses those files and does not ship GTAVIMap’s or the tracker’s interface code. Approximate area shapes are kept in `data/areas.json` for later, and are not drawn.
 
 Day tiles are requested from `https://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg`. They are not stored in this repository.
 

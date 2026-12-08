@@ -5,55 +5,47 @@ const BOUNDS = {
   maxLat: 1.4061088354351563,
 };
 const OCEAN = "#4991a9";
-const WATER = "#A5D5F9";
-const TILE_TEMPLATE = "leonida://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg";
+const RAW_TILES = "https://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg";
 
-function tileURL(mode) {
-  return `${TILE_TEMPLATE}?mode=${mode}`;
-}
-
-const recolorWorker = new Worker(new URL("./recolor-worker.js", import.meta.url));
-let recolorSeq = 0;
-const recolorPending = new Map();
-recolorWorker.addEventListener("message", (event) => {
-  const { id, buffer, error } = event.data;
-  const pending = recolorPending.get(id);
-  if (!pending) return;
-  recolorPending.delete(id);
-  clearTimeout(pending.timer);
-  if (error) pending.reject(new Error(error));
-  else pending.resolve(buffer);
-});
-
-if (!globalThis.__leonidaProtocol) {
-  globalThis.__leonidaProtocol = true;
-  maplibregl.addProtocol("leonida", (params, abortController) => {
-    const parsed = new URL(params.url.replace(/^leonida:\/\//, "https://"));
-    const mode = parsed.searchParams.get("mode") === "dark" ? "dark" : "light";
-    parsed.search = "";
-    const url = parsed.toString();
-    const id = ++recolorSeq;
-    const promise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        recolorPending.delete(id);
-        reject(new Error("tile recolour timed out"));
-      }, 20000);
-      recolorPending.set(id, { resolve, reject, timer });
-      const onAbort = () => {
-        clearTimeout(timer);
-        recolorPending.delete(id);
-        reject(new Error("aborted"));
-      };
-      abortController.signal.addEventListener("abort", onAbort, { once: true });
-      recolorWorker.postMessage({ id, url, mode });
-    });
-    return promise.then((data) => ({ data })).catch(async (error) => {
-      if (abortController.signal.aborted) throw error;
-      const response = await fetch(url, { signal: abortController.signal });
-      if (!response.ok) throw error;
-      return { data: await response.arrayBuffer() };
-    });
-  });
+function vectorPalette(dark) {
+  if (dark) {
+    return {
+      water: "#17263C",
+      land: "#1B2636",
+      urban: "#243140",
+      park: "#1E3A32",
+      sand: "#3A3428",
+      road: "#E8EAED",
+      casing: "#2C3848",
+      track: "#8B939E",
+      motor: "#8AB4F8",
+      motorCase: "#669DF6",
+      building: "#3A4C60",
+      buildingCase: "#243044",
+      rail: "#B7BDC8",
+      railTick: "#D5D9E0",
+      roadSurface: "#E8EAED",
+      roadSurfaceCase: "#2A3544",
+    };
+  }
+  return {
+    water: "#AADAFF",
+    land: "#F1F3F4",
+    urban: "#EEF0F2",
+    park: "#C8EFD4",
+    sand: "#FAF2C7",
+    road: "#FFFFFF",
+    casing: "#D0D4D9",
+    track: "#B0B6C0",
+    motor: "#A8C7FA",
+    motorCase: "#7FA6E0",
+    building: "#D5D9DF",
+    buildingCase: "#BDC3CB",
+    rail: "#5C6770",
+    railTick: "#4B5563",
+    roadSurface: "#FFFFFF",
+    roadSurfaceCase: "#D0D4D9",
+  };
 }
 
 const EMPTY = { type: "FeatureCollection", features: [] };
@@ -273,7 +265,7 @@ export function createMap(container, hooks) {
       sources: {
         raster: {
           type: "raster",
-          tiles: [tileURL(darkScheme() ? "dark" : "light")],
+          tiles: [RAW_TILES],
           tileSize: 256,
           minzoom: 8,
           maxzoom: 17,
@@ -281,26 +273,16 @@ export function createMap(container, hooks) {
         },
       },
       layers: [
-        { id: "ocean", type: "background", paint: { "background-color": darkScheme() ? OCEAN : WATER } },
+        { id: "ocean", type: "background", paint: { "background-color": vectorPalette(darkScheme()).water } },
         {
           id: "tiles",
           type: "raster",
           source: "raster",
-          paint: darkScheme() ? {
-            "raster-fade-duration": 160,
-            "raster-saturation": -0.32,
-            "raster-contrast": -0.04,
-            "raster-brightness-min": 0.06,
-            "raster-brightness-max": 0.98,
-            "raster-hue-rotate": 8,
-          } : {
+          layout: { visibility: "none" },
+          paint: {
+            "raster-opacity": 0.82,
             "raster-fade-duration": 0,
-            "raster-resampling": "nearest",
-            "raster-saturation": 0,
-            "raster-contrast": 0,
-            "raster-brightness-min": 0,
-            "raster-brightness-max": 1,
-            "raster-hue-rotate": 0,
+            "raster-resampling": "linear",
           },
         },
       ],
@@ -332,7 +314,8 @@ export function createMap(container, hooks) {
   let master = [];
   let chips = new Map();
   const enabled = new Set();
-  const flags = { regions: true, towns: true, districts: true, pinLabels: true };
+  const flags = { regions: true, towns: true, districts: true, pinLabels: true, overlay: false };
+  const vectorColors = [];
   let here = null;
 
   map.touchZoomRotate.disableRotation();
@@ -361,6 +344,7 @@ export function createMap(container, hooks) {
         onHereMoveEnd: (lngLat) => hooks.onHereMoveEnd?.(lngLat),
       });
       ready = true;
+      loadVectorData();
       fitIsland(false);
       if (queued) applyData(queued);
       applyTheme();
@@ -479,7 +463,204 @@ export function createMap(container, hooks) {
     return paint;
   }
 
+    function lineWidth(stops) {
+    const expr = ["interpolate", ["exponential", 1.6], ["zoom"]];
+    stops.forEach((value) => expr.push(value));
+    return expr;
+  }
+
+  function addVectorLayers() {
+    const empty = { type: "FeatureCollection", features: [] };
+    const sources = ["land-far", "land-detail", "green-far", "green-detail", "urban-far", "urban-detail", "sand", "roads", "roads-surface", "buildings", "rail", "rail-ticks"];
+    for (const id of sources) {
+      const source = { type: "geojson", data: empty };
+      // Keep drawing past the tiled zoom, down to the 20 m scale.
+      if (id === "roads" || id === "roads-surface" || id === "buildings" || id === "rail" || id === "rail-ticks") source.maxzoom = 16;
+      map.addSource(id, source);
+    }
+    const palette = vectorPalette(darkScheme());
+    const fill = (id, source, key, minzoom, maxzoom) => {
+      const layer = {
+        id,
+        type: "fill",
+        source,
+        paint: { "fill-color": palette[key] },
+      };
+      if (minzoom != null) layer.minzoom = minzoom;
+      if (maxzoom != null) layer.maxzoom = maxzoom;
+      map.addLayer(layer);
+      vectorColors.push([id, "fill-color", key]);
+    };
+    // Screen pixels grow exponentially from a thin far-zoom line to the
+    // carriageway width measured on the zoom-16 tiles.
+    const sized = (atFar, scale) => ["interpolate", ["exponential", 1.6], ["zoom"],
+      8, ["max", atFar, ["*", ["get", "widthPx"], 0.028]],
+      12, ["min", 3.2 * scale, ["*", ["get", "widthPx"], 0.14 * scale]],
+      14.2, ["min", 5.5 * scale, ["*", ["get", "widthPx"], 0.26 * scale]],
+      15.2, ["*", ["get", "widthPx"], 0.5 * scale]];
+    const road = (id, source, kind, key, minzoom, role, minWidth, maxWidth, floor, options) => {
+      const extra = options || {};
+      const parts = [["==", ["get", "kind"], kind], [">=", ["get", "metres"], 30]];
+      if (minWidth != null) parts.push([">=", ["get", "widthPx"], minWidth]);
+      if (maxWidth != null) parts.push(["<", ["get", "widthPx"], maxWidth]);
+      const casing = role === "casing";
+      const atFar = floor != null ? floor : (casing ? 1.45 : 1);
+      const paint = {
+        "line-color": palette[key],
+        "line-width": extra.width || (kind === "track"
+          ? lineWidth([15.2, 1, 16.5, 2.2, 18, 6])
+          : sized(atFar, casing ? 1.35 : 1)),
+        // Graph streets fade out as the traced carriageways take over, around zoom 14.5.
+        "line-opacity": extra.opacity || ["interpolate", ["linear"], ["zoom"], 13.2, 1, 14.3, 0],
+      };
+      if (kind === "track") paint["line-dasharray"] = [1.4, 1.2];
+      map.addLayer({
+        id,
+        type: "line",
+        source,
+        minzoom,
+        maxzoom: extra.maxzoom != null ? extra.maxzoom : 14.45,
+        filter: ["all", ...parts],
+        layout: { "line-cap": "butt", "line-join": "bevel" },
+        paint,
+      });
+      vectorColors.push([id, "line-color", key]);
+    };
+    const fillPaint = (id, source, fillKey, lineKey, minzoom) => {
+      const layer = {
+        id,
+        type: "fill",
+        source,
+        paint: {
+          "fill-color": palette[fillKey],
+          "fill-outline-color": palette[lineKey],
+        },
+      };
+      if (minzoom != null) layer.minzoom = minzoom;
+      map.addLayer(layer);
+      vectorColors.push([id, "fill-color", fillKey]);
+      vectorColors.push([id, "fill-outline-color", lineKey]);
+    };
+    fill("vec-land-far", "land-far", "land");
+    fill("vec-land", "land-detail", "land", 12.4);
+    fill("vec-green-far", "green-far", "park");
+    fill("vec-green", "green-detail", "park", 12.4);
+    fill("vec-urban-far", "urban-far", "urban");
+    fill("vec-urban", "urban-detail", "urban", 12.4);
+    fillPaint("vec-buildings", "buildings", "building", "buildingCase", 13.4);
+    map.addLayer({
+      id: "vec-buildings-line",
+      type: "line",
+      source: "buildings",
+      minzoom: 13.4,
+      layout: { "line-join": "miter" },
+      paint: {
+        "line-color": palette.buildingCase,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 13.4, 1.05, 15, 1.35, 18, 1.7],
+      },
+    });
+    vectorColors.push(["vec-buildings-line", "line-color", "buildingCase"]);
+    map.addLayer({
+      id: "vec-roads-surface",
+      type: "fill",
+      source: "roads-surface",
+      minzoom: 13.2,
+      paint: {
+        "fill-color": palette.roadSurface,
+        "fill-outline-color": palette.roadSurfaceCase,
+        "fill-opacity": ["interpolate", ["linear"], ["zoom"], 13.2, 0, 14.3, 1],
+      },
+    });
+    vectorColors.push(["vec-roads-surface", "fill-color", "roadSurface"]);
+    vectorColors.push(["vec-roads-surface", "fill-outline-color", "roadSurfaceCase"]);
+    map.addLayer({
+      id: "rail-line",
+      type: "line",
+      source: "rail",
+      minzoom: 9,
+      layout: { "line-cap": "butt", "line-join": "bevel" },
+      paint: {
+        "line-color": palette.rail,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 9, 1.15, 13, 1.5, 16, 2, 18, 2.6],
+      },
+    });
+    vectorColors.push(["rail-line", "line-color", "rail"]);
+    map.addLayer({
+      id: "rail-ticks",
+      type: "line",
+      source: "rail-ticks",
+      minzoom: 13.5,
+      layout: { "line-cap": "butt" },
+      paint: {
+        "line-color": palette.railTick,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 13.5, 1.1, 16, 1.8, 18, 2.4],
+      },
+    });
+    vectorColors.push(["rail-ticks", "line-color", "railTick"]);
+    // Far out, only thin motorways and primaries. Widths grow exponentially
+    // toward the carriageway width measured at zoom 16.
+    road("road-track", "roads", "track", "track", 15.2, "fill");
+    road("road-minor-case", "roads", "minor", "casing", 13.6, "casing");
+    road("road-minor", "roads", "minor", "road", 13.6, "fill");
+    road("road-secondary-case", "roads", "secondary", "casing", 12.6, "casing");
+    road("road-secondary", "roads", "secondary", "road", 12.6, "fill");
+    road("road-primary-case", "roads", "primary", "casing", 8, "casing", 22, null, 1.85);
+    road("road-primary", "roads", "primary", "road", 8, "fill", 22, null, 1.2);
+    road("road-primary-late-case", "roads", "primary", "casing", 11, "casing", null, 22);
+    road("road-primary-late", "roads", "primary", "road", 11, "fill", null, 22);
+    const motorWidth = (pixels) => ["interpolate", ["exponential", 1.55], ["zoom"],
+      8, pixels,
+      11, pixels * 1.8,
+      13, pixels * 2.8,
+      15, pixels * 4.5,
+      17, pixels * 7];
+    road("road-motor-case", "roads", "motorway", "motorCase", 8, "casing", null, null, null, {
+      width: motorWidth(2.3),
+      opacity: 1,
+      maxzoom: 19,
+    });
+    road("road-motor", "roads", "motorway", "motor", 8, "fill", null, null, null, {
+      width: motorWidth(1.5),
+      opacity: 1,
+      maxzoom: 19,
+    });
+  }
+
+  function loadVectorData() {
+    const take = async (source, file) => {
+      const response = await fetch(file);
+      if (!response.ok) return;
+      map.getSource(source)?.setData(await response.json());
+    };
+    const first = [
+      ["land-far", "data/vector/land-far.json"],
+      ["green-far", "data/vector/green-far.json"],
+      ["urban-far", "data/vector/urban-far.json"],
+      ["roads", "data/vector/roads.json?v=12"],
+      ["roads-surface", "data/vector/roads-surface.json?v=12"],
+      ["buildings", "data/vector/buildings.json?v=12"],
+      ["rail", "data/vector/rail.json?v=12"],
+      ["rail-ticks", "data/vector/rail-ticks.json?v=12"],
+    ];
+    Promise.all(first.map(([source, file]) => take(source, file))).catch((error) => console.error(error));
+    const rest = () => {
+      const later = [
+        ["land-detail", "data/vector/land-detail.json"],
+        ["green-detail", "data/vector/green-detail.json"],
+        ["urban-detail", "data/vector/urban-detail.json"],
+      ];
+      Promise.all(later.map(([source, file]) => take(source, file))).then(() => {
+        for (const id of ["vec-land-far", "vec-green-far", "vec-urban-far"]) {
+          if (map.getLayer(id)) map.setLayerZoomRange(id, 0, 12.4);
+        }
+      }).catch((error) => console.error(error));
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(rest);
+    else setTimeout(rest, 400);
+  }
+
   function addLayers() {
+    addVectorLayers();
     map.addLayer({
       id: "pins",
       type: "symbol",
@@ -766,6 +947,10 @@ export function createMap(container, hooks) {
     show(["label-town"], flags.towns);
     show(["label-d11", "label-d12", "label-d13"], flags.districts);
     show(["pin-labels"], flags.pinLabels);
+    if (map.getLayer("tiles")) {
+      map.setLayoutProperty("tiles", "visibility", flags.overlay ? "visible" : "none");
+      if (flags.overlay && map.getLayer("vec-roads-surface")) map.moveLayer("tiles", "vec-roads-surface");
+    }
   }
 
   function applyTheme() {
@@ -776,18 +961,10 @@ export function createMap(container, hooks) {
     const halo = dark ? "#202124" : "#ffffff";
     const haloWidth = window.matchMedia("(prefers-contrast: more)").matches ? 2.3 : (dark ? 1.9 : 1.45);
     const hereColor = dark ? "#8AB4F8" : "#1A73E8";
-    const raster = map.getSource("raster");
-    const nextTiles = tileURL(dark ? "dark" : "light");
-    if (raster?.setTiles && raster.tiles?.[0] !== nextTiles) raster.setTiles([nextTiles]);
-    if (map.getLayer("ocean")) map.setPaintProperty("ocean", "background-color", dark ? OCEAN : WATER);
-    if (map.getLayer("tiles")) {
-      map.setPaintProperty("tiles", "raster-saturation", dark ? -0.32 : 0);
-      map.setPaintProperty("tiles", "raster-contrast", dark ? -0.04 : 0);
-      map.setPaintProperty("tiles", "raster-brightness-min", dark ? 0.06 : 0);
-      map.setPaintProperty("tiles", "raster-brightness-max", dark ? 0.98 : 1);
-      map.setPaintProperty("tiles", "raster-hue-rotate", dark ? 8 : 0);
-      map.setPaintProperty("tiles", "raster-fade-duration", 0);
-      map.setPaintProperty("tiles", "raster-resampling", "nearest");
+    const palette = vectorPalette(dark);
+    if (map.getLayer("ocean")) map.setPaintProperty("ocean", "background-color", palette.water);
+    for (const [id, prop, key] of vectorColors) {
+      if (map.getLayer(id)) map.setPaintProperty(id, prop, palette[key]);
     }
     if (map.getLayer("me-dot")) {
       map.setPaintProperty("me-dot", "circle-color", hereColor);

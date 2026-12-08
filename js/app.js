@@ -11,7 +11,7 @@ const state = {
   byId: new Map(),
   chips: [],
   enabled: new Set(),
-  labels: { regions: true, towns: true, districts: true, pinLabels: true },
+  labels: { regions: true, towns: true, districts: true, pinLabels: true, overlay: false },
   saved: new Set(),
   showSaved: false,
   here: null,
@@ -236,6 +236,7 @@ const labelRows = [
   ["towns", "Town names", "Shown as you zoom in"],
   ["districts", "District names", "Neighbourhoods at closer zoom"],
   ["pinLabels", "Place names", "Labels next to pins when zoomed in"],
+  ["overlay", "Original map overlay", "The game map, faintly, so you can check the tracing"],
 ];
 
 function renderLayers() {
@@ -258,7 +259,7 @@ layersBody.addEventListener("click", (event) => {
     mapApi.setFlags(state.labels);
     renderLayers();
   } else if (event.target.closest("#reset-layers")) {
-    state.labels = { regions: true, towns: true, districts: true, pinLabels: true };
+    state.labels = { regions: true, towns: true, districts: true, pinLabels: true, overlay: false };
     state.enabled = new Set(state.chips.filter((item) => item.defaultOn).map((item) => item.id));
     persist();
     mapApi.setFlags(state.labels);
