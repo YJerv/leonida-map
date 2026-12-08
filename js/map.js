@@ -24,36 +24,187 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function pinImage(color) {
+const PRIORITY = {
+  landmarks: 1,
+  shops: 2,
+  food: 3,
+  weapons: 4,
+  fuel: 5,
+  services: 6,
+  activities: 7,
+  collectibles: 8,
+  cars: 9,
+  boats: 10,
+  aircraft: 11,
+  bikes: 12,
+  work: 13,
+};
+const BADGE = new Set(["fuel", "services"]);
+
+function strokeGlyph(g, kind, cx, cy) {
+  g.save();
+  g.translate(cx, cy);
+  g.fillStyle = "#fff";
+  g.strokeStyle = "#fff";
+  g.lineWidth = 2.1;
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  if (kind === "food") {
+    g.fillRect(-6.4, -6.2, 1.5, 4.2);
+    g.fillRect(-4.4, -6.2, 1.5, 4.2);
+    g.fillRect(-5.5, -2.4, 1.7, 8.4);
+    g.beginPath();
+    g.moveTo(1.6, -6.2);
+    g.lineTo(4.4, -6.2);
+    g.lineTo(4.4, 0.2);
+    g.quadraticCurveTo(4.4, 2.2, 3, 2.2);
+    g.lineTo(3, 6.2);
+    g.lineTo(1.6, 6.2);
+    g.closePath();
+    g.fill();
+  } else if (kind === "shops") {
+    g.beginPath();
+    g.moveTo(-5, -0.5);
+    g.lineTo(-6, 6);
+    g.lineTo(6, 6);
+    g.lineTo(5, -0.5);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.arc(0, -0.6, 2.6, Math.PI, 0);
+    g.stroke();
+  } else if (kind === "weapons") {
+    g.beginPath();
+    g.arc(0, 0, 4.6, 0, Math.PI * 2);
+    g.moveTo(0, -6.4);
+    g.lineTo(0, 6.4);
+    g.moveTo(-6.4, 0);
+    g.lineTo(6.4, 0);
+    g.stroke();
+  } else if (kind === "landmarks") {
+    g.beginPath();
+    g.moveTo(-7, 5);
+    g.lineTo(-2.2, -6);
+    g.lineTo(0.6, 0.5);
+    g.lineTo(3, -2.2);
+    g.lineTo(7, 5);
+    g.closePath();
+    g.fill();
+  } else if (kind === "cars" || kind === "work") {
+    g.beginPath();
+    g.moveTo(-6.5, 1.2);
+    g.lineTo(-4.6, -2.2);
+    g.lineTo(3.4, -2.2);
+    g.lineTo(6.5, 1.2);
+    g.lineTo(6.5, 4.2);
+    g.lineTo(-6.5, 4.2);
+    g.closePath();
+    g.fill();
+  } else if (kind === "boats") {
+    g.beginPath();
+    g.moveTo(-6.5, 0.5);
+    g.quadraticCurveTo(0, 7, 6.5, 0.5);
+    g.lineTo(4, 0.5);
+    g.quadraticCurveTo(0, 4.2, -4, 0.5);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(0, 0.2);
+    g.lineTo(0, -6);
+    g.lineTo(4.2, -2);
+    g.stroke();
+  } else if (kind === "aircraft") {
+    g.fillRect(-1, -6.5, 2, 13);
+    g.fillRect(-6.5, -1.6, 13, 2);
+    g.fillRect(-3.2, 3.2, 6.4, 1.8);
+  } else if (kind === "bikes") {
+    g.beginPath();
+    g.arc(-3.3, 2.4, 2.6, 0, Math.PI * 2);
+    g.moveTo(6, 2.4);
+    g.arc(3.4, 2.4, 2.6, 0, Math.PI * 2);
+    g.moveTo(-3.3, 2.4);
+    g.lineTo(0, -3.4);
+    g.lineTo(3.4, 2.4);
+    g.moveTo(0, -3.4);
+    g.lineTo(2.6, -3.4);
+    g.stroke();
+  } else if (kind === "fuel") {
+    g.fillRect(-3.2, -5.5, 5.4, 11.5);
+    g.fillRect(2.2, -1.2, 2.6, 3.2);
+  } else if (kind === "collectibles") {
+    g.beginPath();
+    g.moveTo(0, -6.4);
+    g.lineTo(1.8, -1.8);
+    g.lineTo(6.5, -1.2);
+    g.lineTo(2.8, 1.8);
+    g.lineTo(4, 6.4);
+    g.lineTo(0, 3.8);
+    g.lineTo(-4, 6.4);
+    g.lineTo(-2.8, 1.8);
+    g.lineTo(-6.5, -1.2);
+    g.lineTo(-1.8, -1.8);
+    g.closePath();
+    g.fill();
+  } else if (kind === "activities") {
+    g.fillRect(-1.3, -6.2, 2, 12.4);
+    g.beginPath();
+    g.moveTo(-1.3, -6.2);
+    g.lineTo(6, -3);
+    g.lineTo(-1.3, 0.2);
+    g.closePath();
+    g.fill();
+  } else {
+    g.beginPath();
+    g.arc(0, -1, 2.4, 0, Math.PI * 2);
+    g.fill();
+    g.fillRect(-1, 1.6, 2, 4.4);
+  }
+  g.restore();
+}
+
+function pinImage(kind, color) {
   const ratio = 2;
-  const w = 48;
-  const h = 62;
+  const w = 40;
+  const h = BADGE.has(kind) ? 40 : 54;
   const canvas = document.createElement("canvas");
   canvas.width = w * ratio;
   canvas.height = h * ratio;
   const g = canvas.getContext("2d");
   g.scale(ratio, ratio);
-  const cx = 24;
-  const cy = 18;
-  const r = 11;
-  g.fillStyle = "rgba(32, 33, 36, 0.3)";
+  g.fillStyle = "rgba(32, 33, 36, 0.28)";
   g.beginPath();
-  g.ellipse(cx, 56, 6, 2.1, 0, 0, Math.PI * 2);
+  g.ellipse(20, h - 4, 5.5, 2, 0, 0, Math.PI * 2);
   g.fill();
   g.fillStyle = color;
-  g.beginPath();
-  g.arc(cx, cy, r, 0, Math.PI * 2);
-  g.fill();
-  g.beginPath();
-  g.moveTo(cx - r * 0.62, cy + r * 0.45);
-  g.lineTo(cx + r * 0.62, cy + r * 0.45);
-  g.lineTo(cx, cy + r * 2.55);
-  g.closePath();
-  g.fill();
-  g.fillStyle = "#ffffff";
-  g.beginPath();
-  g.arc(cx, cy - 0.5, 4.3, 0, Math.PI * 2);
-  g.fill();
+  if (BADGE.has(kind)) {
+    const x = 6;
+    const y = 5;
+    const s = 28;
+    const r = 7;
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + s, y, x + s, y + s, r);
+    g.arcTo(x + s, y + s, x, y + s, r);
+    g.arcTo(x, y + s, x, y, r);
+    g.arcTo(x, y, x + s, y, r);
+    g.closePath();
+    g.fill();
+    strokeGlyph(g, kind, 20, 19);
+  } else {
+    const cx = 20;
+    const cy = 15;
+    const radius = 11;
+    g.beginPath();
+    g.arc(cx, cy, radius, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath();
+    g.moveTo(cx - radius * 0.55, cy + radius * 0.5);
+    g.lineTo(cx + radius * 0.55, cy + radius * 0.5);
+    g.lineTo(cx, cy + radius * 2.45);
+    g.closePath();
+    g.fill();
+    strokeGlyph(g, kind, cx, cy - 0.4);
+  }
   return g.getImageData(0, 0, canvas.width, canvas.height);
 }
 
@@ -131,7 +282,6 @@ export function createMap(container, hooks) {
 
   map.on("load", () => {
     try {
-      addImages();
       addSources();
       addLayers();
       map.armSkip = () => {
@@ -159,32 +309,14 @@ export function createMap(container, hooks) {
   window.matchMedia("(prefers-contrast: more)").addEventListener("change", applyTheme);
   window.addEventListener("resize", applyTheme);
 
-  function addImages() {
-    const seen = new Set();
-    const add = (id, color) => {
-      if (seen.has(id) || map.hasImage(id)) return;
-      seen.add(id);
-      map.addImage(id, pinImage(color), { pixelRatio: 2 });
-    };
-    add("pin-default", "#EA4335");
-  }
-
   function ensurePin(id, color) {
     const imageId = `pin-${id}`;
-    if (!map.hasImage(imageId)) map.addImage(imageId, pinImage(color || "#EA4335"), { pixelRatio: 2 });
+    if (!map.hasImage(imageId)) map.addImage(imageId, pinImage(id, color || "#EA4335"), { pixelRatio: 2 });
   }
 
   function addSources() {
     map.addSource("me", { type: "geojson", data: EMPTY });
-    map.addSource("clustered", {
-      type: "geojson",
-      data: EMPTY,
-      cluster: true,
-      clusterRadius: 52,
-      clusterMaxZoom: 16,
-    });
     map.addSource("pins", { type: "geojson", data: EMPTY });
-    map.addSource("landmarks", { type: "geojson", data: EMPTY });
     map.addSource("selected", { type: "geojson", data: EMPTY });
     for (const id of ["leonida", "region", "county-fade", "county", "town", "d11", "d12", "d13"]) {
       map.addSource(`lab-${id}`, { type: "geojson", data: EMPTY });
@@ -195,102 +327,52 @@ export function createMap(container, hooks) {
     return paint;
   }
 
+  function labelField(secondary) {
+    return ["format",
+      ["get", "name"], { "font-scale": 1 },
+      "\n", {},
+      ["get", "category"], { "font-scale": 0.82, "text-color": secondary },
+    ];
+  }
+
   function addLayers() {
-    map.addLayer({
-      id: "clusters",
-      type: "circle",
-      source: "clustered",
-      filter: ["has", "point_count"],
-      maxzoom: 15,
-      paint: noFade({
-        "circle-color": "#1A73E8",
-        "circle-radius": ["interpolate", ["linear"], ["get", "point_count"], 2, 22, 15, 26, 60, 30, 200, 36],
-        "circle-stroke-width": 3,
-        "circle-stroke-color": "#ffffff",
-        "circle-opacity": opacity([[8, 1], [13.25, 1], [14.55, 0]]),
-      }),
-    });
-    map.addLayer({
-      id: "cluster-count",
-      type: "symbol",
-      source: "clustered",
-      filter: ["has", "point_count"],
-      maxzoom: 15,
-      layout: {
-        "text-field": ["get", "point_count_abbreviated"],
-        "text-font": ["Open Sans Bold"],
-        "text-size": 13,
-        "text-allow-overlap": true,
-      },
-      paint: noFade({
-        "text-color": "#ffffff",
-        "text-opacity": opacity([[8, 1], [13.25, 1], [14.55, 0]]),
-      }),
-    });
-    map.addLayer({
-      id: "landmarks",
-      type: "symbol",
-      source: "landmarks",
-      minzoom: 9,
-      maxzoom: 14.7,
-      layout: {
-        "icon-image": ["concat", "pin-", ["get", "chip"]],
-        "icon-anchor": "bottom",
-        "icon-allow-overlap": true,
-        "icon-ignore-placement": true,
-        "text-field": ["get", "name"],
-        "text-font": ["Open Sans Bold"],
-        "text-size": 12,
-        "text-anchor": "top",
-        "text-offset": [0, 0.15],
-        "text-optional": true,
-        "text-max-width": 10,
-      },
-      paint: noFade({
-        "icon-opacity": opacity([[9.15, 0], [10.05, 1], [13.15, 1], [14.4, 0]]),
-        "text-color": "#202124",
-        "text-halo-color": "#ffffff",
-        "text-halo-width": 1.4,
-        "text-opacity": opacity([[11.7, 0], [12.55, 1], [14.9, 1], [15.7, 0]]),
-      }),
-    });
     map.addLayer({
       id: "pins",
       type: "symbol",
       source: "pins",
-      minzoom: 12.9,
       layout: {
         "icon-image": ["concat", "pin-", ["get", "chip"]],
         "icon-anchor": "bottom",
-        "icon-allow-overlap": true,
-        "icon-ignore-placement": true,
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 7.5, 0.62, 11, 0.78, 15, 1],
+        "icon-overlap": "never",
+        "icon-padding": -11,
+        "symbol-sort-key": ["get", "priority"],
+        "symbol-z-order": "auto",
       },
-      paint: noFade({
-        "icon-opacity": opacity([[13.1, 0], [14.45, 1]]),
-      }),
+      paint: {},
     });
     map.addLayer({
       id: "pin-labels",
       type: "symbol",
       source: "pins",
-      minzoom: 14.9,
       layout: {
-        "text-field": ["get", "name"],
+        "text-field": labelField("#5f6368"),
         "text-font": ["Open Sans Bold"],
-        "text-size": 12,
-        "text-anchor": "top",
-        "text-offset": [0, 0.2],
-        "text-optional": true,
-        "text-allow-overlap": false,
-        "text-padding": 4,
+        "text-size": ["interpolate", ["linear"], ["zoom"], 8, 11, 13, 12.5, 16, 13.5],
+        "text-anchor": "left",
+        "text-offset": [0.85, -1.15],
+        "text-justify": "left",
         "text-max-width": 9,
+        "text-overlap": "never",
+        "text-padding": 1,
+        "text-optional": false,
+        "symbol-sort-key": ["get", "priority"],
       },
-      paint: noFade({
+      paint: {
         "text-color": "#202124",
         "text-halo-color": "#ffffff",
-        "text-halo-width": 1.35,
-        "text-opacity": opacity([[15.15, 0], [16.15, 1]]),
-      }),
+        "text-halo-width": 1.5,
+      },
     });
     const labelSpecs = [
       ["leonida", 22, "Open Sans Bold", [[7.6, 0], [8.15, 1], [8.85, 1], [9.5, 0]], true],
@@ -333,15 +415,15 @@ export function createMap(container, hooks) {
         "icon-image": ["concat", "pin-", ["get", "chip"]],
         "icon-anchor": "bottom",
         "icon-size": 1.18,
-        "icon-allow-overlap": true,
+        "icon-overlap": "always",
         "icon-ignore-placement": true,
-        "text-field": ["get", "name"],
+        "text-field": labelField("#5f6368"),
         "text-font": ["Open Sans Bold"],
         "text-size": 13,
-        "text-anchor": "right",
-        "text-offset": [-1.15, -1.55],
-        "text-allow-overlap": true,
-        "text-ignore-placement": true,
+        "text-anchor": "left",
+        "text-offset": [0.9, -1.2],
+        "text-justify": "left",
+        "text-overlap": "always",
         "text-max-width": 10,
       },
       paint: noFade({
@@ -391,29 +473,15 @@ export function createMap(container, hooks) {
         hooks.onMapTap?.(event.lngLat);
         return;
       }
-      const layers = ["selected-pin", "pins", "landmarks", "clusters"].filter((id) => map.getLayer(id));
+      const layers = ["selected-pin", "pins"].filter((id) => map.getLayer(id));
       const hits = map.queryRenderedFeatures(event.point, { layers });
       if (!hits.length) {
         hooks.onBackground?.();
         return;
       }
-      const hit = hits[0];
-      if (hit.layer.id === "clusters") {
-        const source = map.getSource("clustered");
-        Promise.resolve(source.getClusterExpansionZoom(hit.properties.cluster_id)).then((zoom) => {
-          const next = Number(zoom);
-          if (!Number.isFinite(next)) return;
-          map.easeTo({
-            center: hit.geometry.coordinates,
-            zoom: Math.min(16.4, Math.max(next, map.getZoom() + 0.85)),
-            duration: reduced() ? 0 : 450,
-          });
-        }).catch(() => {});
-        return;
-      }
-      hooks.onPlace?.(hit.properties.id);
+      hooks.onPlace?.(hits[0].properties.id);
     });
-    for (const id of ["pins", "landmarks", "clusters", "selected-pin", "me-dot", "me-halo"]) {
+    for (const id of ["pins", "selected-pin", "me-dot", "me-halo"]) {
       map.on("mouseenter", id, () => { map.getCanvas().style.cursor = "pointer"; });
       map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; });
     }
@@ -430,6 +498,7 @@ export function createMap(container, hooks) {
         category: place.category,
         chip: place.chip,
         area: place.area,
+        priority: Number.isFinite(place.priority) ? place.priority : (PRIORITY[place.chip] ?? 20),
       },
       geometry: { type: "Point", coordinates: [place.lng, place.lat] },
     };
@@ -468,13 +537,12 @@ export function createMap(container, hooks) {
     refreshFilters();
   }
 
+  let focus = null;
+
   function refreshFilters() {
     if (!ready) return;
-    const places = master.filter((item) => enabled.has(item.properties.chip));
-    const landmarks = places.filter((item) => item.properties.chip === "landmarks");
-    map.getSource("clustered").setData(collection(places));
+    const places = focus || master.filter((item) => enabled.has(item.properties.chip));
     map.getSource("pins").setData(collection(places));
-    map.getSource("landmarks").setData(collection(landmarks));
   }
 
   function syncVisibility() {
@@ -495,20 +563,17 @@ export function createMap(container, hooks) {
     const text = dark ? "#f1f3f4" : "#202124";
     const halo = dark ? "#202124" : "#ffffff";
     const haloWidth = window.matchMedia("(prefers-contrast: more)").matches ? 2.3 : (dark ? 1.9 : 1.45);
-    const cluster = dark ? "#8AB4F8" : "#1A73E8";
     const hereColor = dark ? "#8AB4F8" : "#1A73E8";
-    const clusterText = dark ? "#202124" : "#ffffff";
-    map.setPaintProperty("clusters", "circle-color", cluster);
+    const secondary = dark ? "#bdc1c6" : "#5f6368";
     if (map.getLayer("me-dot")) {
       map.setPaintProperty("me-dot", "circle-color", hereColor);
       map.setPaintProperty("me-halo", "circle-color", hereColor);
       map.setPaintProperty("me-dot", "circle-stroke-color", dark ? "#202124" : "#ffffff");
     }
-    map.setPaintProperty("cluster-count", "text-color", clusterText);
-    map.setLayoutProperty("cluster-count", "text-size", 13 * scale);
+    if (map.getLayer("pin-labels")) map.setLayoutProperty("pin-labels", "text-field", labelField(secondary));
+    if (map.getLayer("selected-pin")) map.setLayoutProperty("selected-pin", "text-field", labelField(secondary));
     const textLayers = [
-      ["landmarks", 12],
-      ["pin-labels", 12],
+      ["pin-labels", 12.5],
       ["selected-pin", 13],
       ["label-leonida", 22],
       ["label-region", 18],
@@ -524,7 +589,7 @@ export function createMap(container, hooks) {
       map.setPaintProperty(id, "text-color", text);
       map.setPaintProperty(id, "text-halo-color", halo);
       map.setPaintProperty(id, "text-halo-width", id.startsWith("label-") ? haloWidth : Math.max(1.2, haloWidth - 0.15));
-      map.setLayoutProperty(id, "text-size", size * scale);
+      if (id !== "pin-labels") map.setLayoutProperty(id, "text-size", size * scale);
     }
   }
 
@@ -647,7 +712,18 @@ export function createMap(container, hooks) {
     setEnabled(ids) {
       enabled.clear();
       ids.forEach((id) => enabled.add(id));
+      if (!focus) refreshFilters();
+    },
+    setFocus(places) {
+      focus = places ? places.map((place) => feature(place)) : null;
       refreshFilters();
+    },
+    getBounds() {
+      const bounds = map.getBounds();
+      return { west: bounds.getWest(), south: bounds.getSouth(), east: bounds.getEast(), north: bounds.getNorth() };
+    },
+    onMoveEnd(fn) {
+      map.on("moveend", fn);
     },
     setFlags(next) {
       Object.assign(flags, next);

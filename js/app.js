@@ -131,7 +131,8 @@ const sheet = createSheet({
 
 function openPlace(place) {
   if (!place) return;
-  closeSuggest();
+  hideList();
+  state.suspendArea = true;
   closeLayers();
   closeLoc();
   setPlacing(false);
@@ -261,6 +262,22 @@ function highlight(text, query) {
   return `${escapeHtml(text.slice(0, index))}<mark>${escapeHtml(text.slice(index, index + query.length))}</mark>${escapeHtml(text.slice(index + query.length))}`;
 }
 
+const CHIP_COLOR = {
+  cars: "#1A73E8",
+  weapons: "#D93025",
+  shops: "#D93025",
+  boats: "#1A73E8",
+  aircraft: "#1A73E8",
+  collectibles: "#F9AB00",
+  bikes: "#1A73E8",
+  food: "#E8710A",
+  fuel: "#1A73E8",
+  landmarks: "#188038",
+  activities: "#A142F4",
+  services: "#1A73E8",
+  work: "#5F6368",
+};
+
 const WORD_GROUPS = [
   ["shop", "shops", "store", "stores"],
   ["gun", "guns", "weapon", "weapons"],
@@ -316,36 +333,86 @@ function metresFrom(place, origin) {
   return Math.hypot(place.x - origin.x, place.y - origin.y);
 }
 
-function suggestions(query) {
+function inView(place, bounds) {
+  return place.lng >= bounds.west && place.lng <= bounds.east && place.lat >= bounds.south && place.lat <= bounds.north;
+}
+
+function rankPlaces(places) {
+  const origin = referencePoint();
+  return places
+    .map((place) => ({ place, metres: metresFrom(place, origin) }))
+    .sort((a, b) => a.metres - b.metres || a.place.name.localeCompare(b.place.name, "en-GB"));
+}
+
+function showPins(places) {
+  mapApi.setFocus(places.map(({ place, metres }) => ({ ...place, priority: metres })));
+}
+
+function shiftedView(previous, next) {
+  if (!previous) return false;
+  const width = Math.max(previous.east - previous.west, 1e-9);
+  const height = Math.max(previous.north - previous.south, 1e-9);
+  const nextWidth = Math.max(next.east - next.west, 1e-9);
+  const zoomChanged = Math.abs(Math.log(nextWidth / width)) > 0.22;
+  const oldLng = (previous.west + previous.east) / 2;
+  const oldLat = (previous.south + previous.north) / 2;
+  const lng = (next.west + next.east) / 2;
+  const lat = (next.south + next.north) / 2;
+  const panned = Math.abs(lng - oldLng) / width > 0.12 || Math.abs(lat - oldLat) / height > 0.12;
+  return zoomChanged || panned;
+}
+
+function armSearch(kind) {
+  state.focusKind = kind;
+  state.searchBounds = mapApi.getBounds();
+  document.getElementById("area-pill").hidden = true;
+}
+
+function suggestions(query, bounds = mapApi.getBounds()) {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
-  const origin = referencePoint();
-  const ranked = [];
+  const matches = [];
   for (const place of state.places) {
     const score = matchesQuery(place, needle);
     if (score === 9) continue;
-    ranked.push({ place, score, metres: metresFrom(place, origin) });
+    matches.push({ place, score });
   }
-  ranked.sort((a, b) => a.metres - b.metres || a.score - b.score || a.place.name.localeCompare(b.place.name, "en-GB"));
+  const visible = matches.filter((item) => inView(item.place, bounds));
+  const pool = visible.length ? visible : matches;
+  const ranked = rankPlaces(pool.map((item) => item.place)).map((item) => ({
+    ...item,
+    score: pool.find((row) => row.place === item.place)?.score ?? 2,
+  }));
+  ranked.sort((a, b) => a.metres - b.metres || a.score - b.score);
+  const pinPool = (visible.length ? visible : matches).map((item) => item.place);
+  showPins(rankPlaces(pinPool));
+  armSearch("search");
   return ranked.slice(0, 8);
 }
 
-function nearestInChip(chip) {
-  const origin = referencePoint();
-  return state.places
-    .filter((place) => place.chip === chip.id)
-    .map((place) => ({ place, score: 3, metres: metresFrom(place, origin) }))
-    .sort((a, b) => a.metres - b.metres || a.place.name.localeCompare(b.place.name, "en-GB"))
-    .slice(0, 8);
+function nearestInChip(chip, bounds = mapApi.getBounds()) {
+  const all = state.places.filter((place) => place.chip === chip.id);
+  const visible = all.filter((place) => inView(place, bounds));
+  const pool = visible.length ? visible : all;
+  showPins(rankPlaces(pool));
+  armSearch(chip.id);
+  return rankPlaces(pool).slice(0, 8);
 }
 
-function closeSuggest() {
+function hideList() {
   suggestEl.hidden = true;
   suggestEl.innerHTML = "";
   input.setAttribute("aria-expanded", "false");
   input.setAttribute("aria-activedescendant", "");
   state.activeSuggest = -1;
+}
+
+function closeSuggest() {
+  hideList();
   state.suggestKind = "";
+  state.focusKind = "";
+  document.getElementById("area-pill").hidden = true;
+  mapApi.setFocus(null);
 }
 
 function renderSuggest(items, query, heading) {
@@ -397,9 +464,10 @@ suggestEl.addEventListener("click", (event) => {
   const button = event.target.closest("[data-id]");
   if (!button) return;
   const place = state.byId.get(button.dataset.id);
-  input.value = place?.name || "";
-  clearBtn.hidden = !input.value;
-  closeSuggest();
+  if (state.suggestKind === "search") {
+    input.value = place?.name || input.value;
+    clearBtn.hidden = !input.value;
+  }
   openPlace(place);
 });
 document.getElementById("search-form").addEventListener("submit", (event) => {
@@ -536,7 +604,7 @@ function expand(doc) {
 
 function restoreLayers(chips) {
   const stored = readJson(LAYER_KEY, null);
-  state.chips = chips;
+  state.chips = chips.map((chip) => ({ ...chip, pin: CHIP_COLOR[chip.id] || chip.pin }));
   state.enabled = new Set();
   for (const chip of chips) {
     const storedOn = stored?.chips && typeof stored.chips[chip.id] === "boolean" ? stored.chips[chip.id] : null;
@@ -563,7 +631,7 @@ async function load() {
     mapApi.setFlags(state.labels);
     mapApi.setEnabled(state.enabled);
     mapApi.setData({
-      chips: placesDoc.chips,
+      chips: state.chips,
       places: state.places,
       labels: labelsDoc.labels,
     });
@@ -578,6 +646,31 @@ async function load() {
     markReady();
   }
 }
+
+const areaPill = document.getElementById("area-pill");
+areaPill.addEventListener("click", () => {
+  const bounds = mapApi.getBounds();
+  state.searchBounds = bounds;
+  areaPill.hidden = true;
+  state.activeSuggest = -1;
+  if (state.focusKind === "search" && input.value.trim()) {
+    state.suggestKind = "search";
+    renderSuggest(suggestions(input.value.trim(), bounds), input.value.trim());
+  } else if (state.focusKind) {
+    const chip = state.chips.find((item) => item.id === state.focusKind);
+    if (chip) showNearest(chip);
+  }
+});
+mapApi.onMoveEnd(() => {
+  if (state.suspendArea) {
+    state.suspendArea = false;
+    if (state.focusKind) state.searchBounds = mapApi.getBounds();
+    areaPill.hidden = true;
+    return;
+  }
+  if (!state.focusKind || !state.searchBounds) return;
+  areaPill.hidden = !shiftedView(state.searchBounds, mapApi.getBounds());
+});
 
 load();
 
