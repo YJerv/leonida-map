@@ -5,7 +5,56 @@ const BOUNDS = {
   maxLat: 1.4061088354351563,
 };
 const OCEAN = "#4991a9";
-const TILES = "https://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg";
+const WATER = "#A5D5F9";
+const TILE_TEMPLATE = "leonida://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg";
+
+function tileURL(mode) {
+  return `${TILE_TEMPLATE}?mode=${mode}`;
+}
+
+const recolorWorker = new Worker(new URL("./recolor-worker.js", import.meta.url));
+let recolorSeq = 0;
+const recolorPending = new Map();
+recolorWorker.addEventListener("message", (event) => {
+  const { id, buffer, error } = event.data;
+  const pending = recolorPending.get(id);
+  if (!pending) return;
+  recolorPending.delete(id);
+  clearTimeout(pending.timer);
+  if (error) pending.reject(new Error(error));
+  else pending.resolve(buffer);
+});
+
+if (!globalThis.__leonidaProtocol) {
+  globalThis.__leonidaProtocol = true;
+  maplibregl.addProtocol("leonida", (params, abortController) => {
+    const parsed = new URL(params.url.replace(/^leonida:\/\//, "https://"));
+    const mode = parsed.searchParams.get("mode") === "dark" ? "dark" : "light";
+    parsed.search = "";
+    const url = parsed.toString();
+    const id = ++recolorSeq;
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        recolorPending.delete(id);
+        reject(new Error("tile recolour timed out"));
+      }, 20000);
+      recolorPending.set(id, { resolve, reject, timer });
+      const onAbort = () => {
+        clearTimeout(timer);
+        recolorPending.delete(id);
+        reject(new Error("aborted"));
+      };
+      abortController.signal.addEventListener("abort", onAbort, { once: true });
+      recolorWorker.postMessage({ id, url, mode });
+    });
+    return promise.then((data) => ({ data })).catch(async (error) => {
+      if (abortController.signal.aborted) throw error;
+      const response = await fetch(url, { signal: abortController.signal });
+      if (!response.ok) throw error;
+      return { data: await response.arrayBuffer() };
+    });
+  });
+}
 
 const EMPTY = { type: "FeatureCollection", features: [] };
 
@@ -224,7 +273,7 @@ export function createMap(container, hooks) {
       sources: {
         raster: {
           type: "raster",
-          tiles: [TILES],
+          tiles: [tileURL(darkScheme() ? "dark" : "light")],
           tileSize: 256,
           minzoom: 8,
           maxzoom: 17,
@@ -232,18 +281,25 @@ export function createMap(container, hooks) {
         },
       },
       layers: [
-        { id: "ocean", type: "background", paint: { "background-color": OCEAN } },
+        { id: "ocean", type: "background", paint: { "background-color": darkScheme() ? OCEAN : WATER } },
         {
           id: "tiles",
           type: "raster",
           source: "raster",
-          paint: {
+          paint: darkScheme() ? {
             "raster-fade-duration": 160,
             "raster-saturation": -0.32,
             "raster-contrast": -0.04,
             "raster-brightness-min": 0.06,
             "raster-brightness-max": 0.98,
             "raster-hue-rotate": 8,
+          } : {
+            "raster-fade-duration": 160,
+            "raster-saturation": 0,
+            "raster-contrast": 0,
+            "raster-brightness-min": 0,
+            "raster-brightness-max": 1,
+            "raster-hue-rotate": 0,
           },
         },
       ],
@@ -665,12 +721,37 @@ export function createMap(container, hooks) {
 
   let allowed = null;
 
+  const SAVED_COLOR = "#0D9488";
+  let savedIds = new Set();
+  let showSaved = false;
+
+  function savedFeature(item) {
+    return {
+      ...item,
+      properties: {
+        ...item.properties,
+        icon: "bookmark",
+        color: SAVED_COLOR,
+        shape: "badge",
+        marker: markerName("badge", "bookmark", SAVED_COLOR),
+        priority: 0,
+      },
+    };
+  }
+
   function refreshFilters() {
     if (!ready) return;
     let places = master;
     if (focus) places = focus;
     else if (allowed) places = master.filter((item) => allowed.has(item.properties.categoryKey));
     else places = master.filter((item) => enabled.has(item.properties.chip));
+    if (showSaved && savedIds.size) {
+      const byId = new Map(places.map((item) => [item.properties.id, item]));
+      for (const item of master) {
+        if (savedIds.has(item.properties.id)) byId.set(item.properties.id, savedFeature(item));
+      }
+      places = [...byId.values()];
+    }
     map.getSource("pins").setData(collection(places));
   }
 
@@ -693,6 +774,17 @@ export function createMap(container, hooks) {
     const halo = dark ? "#202124" : "#ffffff";
     const haloWidth = window.matchMedia("(prefers-contrast: more)").matches ? 2.3 : (dark ? 1.9 : 1.45);
     const hereColor = dark ? "#8AB4F8" : "#1A73E8";
+    const raster = map.getSource("raster");
+    const nextTiles = tileURL(dark ? "dark" : "light");
+    if (raster?.setTiles && raster.tiles?.[0] !== nextTiles) raster.setTiles([nextTiles]);
+    if (map.getLayer("ocean")) map.setPaintProperty("ocean", "background-color", dark ? OCEAN : WATER);
+    if (map.getLayer("tiles")) {
+      map.setPaintProperty("tiles", "raster-saturation", dark ? -0.32 : 0);
+      map.setPaintProperty("tiles", "raster-contrast", dark ? -0.04 : 0);
+      map.setPaintProperty("tiles", "raster-brightness-min", dark ? 0.06 : 0);
+      map.setPaintProperty("tiles", "raster-brightness-max", dark ? 0.98 : 1);
+      map.setPaintProperty("tiles", "raster-hue-rotate", dark ? 8 : 0);
+    }
     if (map.getLayer("me-dot")) {
       map.setPaintProperty("me-dot", "circle-color", hereColor);
       map.setPaintProperty("me-halo", "circle-color", hereColor);
@@ -852,12 +944,21 @@ export function createMap(container, hooks) {
       allowed = keys ? new Set(keys) : null;
       if (!focus) refreshFilters();
     },
+    setSaved(ids) {
+      savedIds = new Set(ids || []);
+      if (showSaved) refreshFilters();
+    },
+    setShowSaved(on) {
+      showSaved = !!on;
+      refreshFilters();
+    },
     prepare(byKey) {
       tax = byKey || {};
       const pairs = new Map();
       Object.values(tax).forEach((meta) => {
         if (meta && meta.icon && meta.color) pairs.set(`${meta.icon}|${meta.color}`, meta);
       });
+      pairs.set(`bookmark|${SAVED_COLOR}`, { icon: "bookmark", color: SAVED_COLOR });
       return Promise.all([...pairs.values()].map((meta) => buildMarker(meta.icon, meta.color)));
     },
     getBounds() {

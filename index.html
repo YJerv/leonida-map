@@ -13,7 +13,8 @@
   <meta name="description" content="A mobile map of Leonida. Search places, filter categories and read what is known about each spot.">
   <title>Leonida Map</title>
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icons/icon-192.png" sizes="192x192">
+  <link rel="icon" href="icons/favicon.ico" sizes="any">
+  <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
   <link rel="stylesheet" href="css/app.css">
@@ -24,18 +25,16 @@
 
   <header class="chrome">
     <form class="search" id="search-form" role="search">
-      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="10.5" cy="10.5" r="6.25" fill="none" stroke="currentColor" stroke-width="2"></circle>
-        <path d="M15.2 15.2 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
-      </svg>
+      <img class="search-logo" src="icons/pin.svg" alt="" width="26" height="26">
       <label class="sr-only" for="q">Search places</label>
-      <input id="q" type="search" placeholder="Search places" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest" aria-activedescendant="">
-      <button type="button" class="mic" id="mic" aria-label="Voice search">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      </button>
+      <input id="q" type="search" placeholder="Search here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest" aria-activedescendant="">
       <button type="button" class="clear" id="clear" hidden aria-label="Clear search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>
       </button>
+      <button type="button" class="mic" id="mic" aria-label="Voice search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 14.2a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5.2a3 3 0 0 0 3 3Zm-5.2-3a5.2 5.2 0 0 0 10.4 0h1.6a6.8 6.8 0 0 1-6 6.75V20h-2v-2.05A6.8 6.8 0 0 1 5.2 11.2h1.6Z"/></svg>
+      </button>
+      <button type="button" class="you-avatar" id="you-avatar" aria-label="You">Y</button>
     </form>
     <button type="button" class="area-pill" id="area-pill" hidden>Search this area</button>
     <ul id="suggest" class="suggest" role="listbox" hidden></ul>

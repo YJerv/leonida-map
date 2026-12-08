@@ -3,6 +3,7 @@ import { createSheet } from "./sheet.js";
 
 const LAYER_KEY = "leonida-map-layers-v1";
 const SAVE_KEY = "leonida-map-saved-v1";
+const SAVED_CHIP_KEY = "leonida-map-saved-chip-v1";
 const HERE_KEY = "leonida-map-here-v1";
 
 const state = {
@@ -12,6 +13,7 @@ const state = {
   enabled: new Set(),
   labels: { regions: true, towns: true, districts: true, pinLabels: true },
   saved: new Set(),
+  showSaved: false,
   here: null,
   placing: false,
   activeSuggest: -1,
@@ -38,6 +40,7 @@ function readJson(key, fallback) {
 }
 
 state.saved = new Set(readJson(SAVE_KEY, []).filter((id) => typeof id === "string" && id.length < 80));
+state.showSaved = readJson(SAVED_CHIP_KEY, false) === true;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -122,6 +125,7 @@ const sheet = createSheet({
       toast("Saved");
     }
     localStorage.setItem(SAVE_KEY, JSON.stringify([...state.saved]));
+    mapApi.setSaved([...state.saved]);
     renderYou();
   },
   onShare: sharePlace,
@@ -175,12 +179,25 @@ async function sharePlace(place) {
 
 function renderChips() {
   const highlights = state.taxonomy?.highlights || [];
-  chipsEl.innerHTML = highlights.map((chip) => `
+  const saved = `
+    <button type="button" class="chip${state.showSaved ? " is-on" : ""}" data-chip="saved" aria-pressed="${state.showSaved}">
+      <span class="chip-ico" style="--ico:url('../vendor/icons/bookmark.svg')"></span>
+      <span>Saved</span>
+      ${state.showSaved ? '<span class="chip-x" aria-hidden="true">×</span>' : ""}
+    </button>`;
+  chipsEl.innerHTML = saved + highlights.map((chip) => `
     <button type="button" class="chip${state.activeChip === chip.id ? " is-on" : ""}" data-chip="${chip.id}" aria-pressed="${state.activeChip === chip.id}">
       <span class="chip-ico" style="--ico:url('../vendor/icons/${chip.icon}.svg')"></span>
       <span>${escapeHtml(chip.label)}</span>
       ${state.activeChip === chip.id ? '<span class="chip-x" aria-hidden="true">×</span>' : ""}
     </button>`).join("");
+}
+
+function toggleSaved() {
+  state.showSaved = !state.showSaved;
+  localStorage.setItem(SAVED_CHIP_KEY, JSON.stringify(state.showSaved));
+  mapApi.setShowSaved(state.showSaved);
+  renderChips();
 }
 
 function toggleChip(id) {
@@ -208,8 +225,11 @@ function toggleChip(id) {
 
 chipsEl.addEventListener("click", (event) => {
   const button = event.target.closest("[data-chip]");
-  if (button) toggleChip(button.dataset.chip);
+  if (!button) return;
+  if (button.dataset.chip === "saved") toggleSaved();
+  else toggleChip(button.dataset.chip);
 });
+document.getElementById("you-avatar").addEventListener("click", () => showTab("you"));
 
 const labelRows = [
   ["regions", "Region names", "Counties and the large places"],
@@ -671,16 +691,46 @@ function applyAllowed() {
   if (!state.activeChip && state.focusKind !== "search") mapApi.setAllowed([...state.allowed]);
 }
 
+function groupKeys(id) {
+  const group = state.taxonomy?.groups.find((item) => item.id === id);
+  if (!group) return [];
+  return group.subs.flatMap((sub) => sub.categories.map((cat) => cat.key));
+}
+
+function syncFilters() {
+  document.querySelectorAll("#filters-body input[data-key]").forEach((box) => {
+    box.checked = state.allowed.has(box.dataset.key);
+  });
+  document.querySelectorAll("#filters-body input.tri").forEach((box) => {
+    const keys = groupKeys(box.dataset.group);
+    const on = keys.filter((key) => state.allowed.has(key)).length;
+    box.indeterminate = on > 0 && on < keys.length;
+    box.checked = keys.length > 0 && on === keys.length;
+    box.setAttribute("aria-checked", box.indeterminate ? "mixed" : String(box.checked));
+  });
+}
+
+function setGroup(id, on) {
+  for (const key of groupKeys(id)) {
+    if (on) state.allowed.add(key);
+    else state.allowed.delete(key);
+  }
+  applyAllowed();
+  syncFilters();
+}
+
 function renderFilters() {
   const root = document.getElementById("filters-body");
   if (!state.taxonomy) return;
+  const open = new Set([...root.querySelectorAll("details[open]")].map((el) => el.dataset.node));
   root.innerHTML = `<div class="filter-actions"><button type="button" id="show-all">Show all</button><button type="button" id="hide-all">Hide all</button></div>${
-    state.taxonomy.groups.map((group) => `<details class="filter-group"><summary>${escapeHtml(group.label)} <small>${group.count.toLocaleString("en-GB")}</small></summary>${
-      group.subs.map((sub) => `<details class="filter-sub"><summary><span class="chip-ico" style="--ico:url('../vendor/icons/${sub.icon}.svg')"></span>${escapeHtml(sub.label)} <small>${sub.count.toLocaleString("en-GB")}</small></summary>${
+    state.taxonomy.groups.map((group) => `<details class="filter-group" data-node="${group.id}" ${open.has(group.id) ? "open" : ""}><summary><input class="tri" type="checkbox" data-group="${group.id}" aria-label="Select all in ${escapeHtml(group.label)}"><span>${escapeHtml(group.label)}</span><small>${group.count.toLocaleString("en-GB")}</small></summary>${
+      group.subs.map((sub) => `<details class="filter-sub" data-node="${sub.id}" ${open.has(sub.id) ? "open" : ""}><summary><span class="chip-ico" style="--ico:url('../vendor/icons/${sub.icon}.svg')"></span>${escapeHtml(sub.label)} <small>${sub.count.toLocaleString("en-GB")}</small></summary>${
         sub.categories.map((cat) => `<label class="check-row"><input type="checkbox" data-key="${cat.key}" ${state.allowed.has(cat.key) ? "checked" : ""}><span>${escapeHtml(cat.name)}</span><small>${cat.count.toLocaleString("en-GB")}</small></label>`).join("")
       }</details>`).join("")
     }</details>`).join("")
   }`;
+  syncFilters();
 }
 
 function renderYou() {
@@ -718,15 +768,24 @@ document.getElementById("you-list").addEventListener("click", (event) => {
   } else if (remove) {
     state.saved.delete(remove.dataset.remove);
     localStorage.setItem(SAVE_KEY, JSON.stringify([...state.saved]));
+    mapApi.setSaved([...state.saved]);
     renderYou();
   }
 });
 document.getElementById("filters-body").addEventListener("click", (event) => {
+  const tri = event.target.closest("input.tri");
+  if (tri) {
+    event.preventDefault();
+    event.stopPropagation();
+    const keys = groupKeys(tri.dataset.group);
+    const allOn = keys.length > 0 && keys.every((key) => state.allowed.has(key));
+    setGroup(tri.dataset.group, !allOn);
+    return;
+  }
   if (event.target.id === "show-all" || event.target.id === "hide-all") {
     state.allowed = event.target.id === "show-all" ? new Set(Object.keys(state.taxonomy.byKey)) : new Set();
     applyAllowed();
-    renderFilters();
-    return;
+    syncFilters();
   }
 });
 document.getElementById("filters-body").addEventListener("change", (event) => {
@@ -735,6 +794,7 @@ document.getElementById("filters-body").addEventListener("change", (event) => {
   if (event.target.checked) state.allowed.add(key);
   else state.allowed.delete(key);
   applyAllowed();
+  syncFilters();
 });
 
 async function load() {
@@ -757,6 +817,8 @@ async function load() {
     await mapApi.prepare(taxonomy.byKey);
     mapApi.setFlags(state.labels);
     mapApi.setAllowed([...state.allowed]);
+    mapApi.setSaved([...state.saved]);
+    mapApi.setShowSaved(state.showSaved);
     mapApi.setData({
       chips: state.chips,
       places: state.places,
