@@ -1,0 +1,740 @@
+const BOUNDS = {
+  minLng: -1.40625,
+  minLat: 0,
+  maxLng: 0,
+  maxLat: 1.4061088354351563,
+};
+const OCEAN = "#4991a9";
+const TILES = "https://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg";
+
+const EMPTY = { type: "FeatureCollection", features: [] };
+
+function reduced() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+function fontScale() {
+  const px = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const contrast = window.matchMedia("(prefers-contrast: more)").matches ? 1.08 : 1;
+  return (px / 16) * contrast;
+}
+function darkScheme() {
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function pinImage(color) {
+  const ratio = 2;
+  const w = 48;
+  const h = 62;
+  const canvas = document.createElement("canvas");
+  canvas.width = w * ratio;
+  canvas.height = h * ratio;
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  const cx = 24;
+  const cy = 18;
+  const r = 11;
+  g.fillStyle = "rgba(32, 33, 36, 0.3)";
+  g.beginPath();
+  g.ellipse(cx, 56, 6, 2.1, 0, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = color;
+  g.beginPath();
+  g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.fill();
+  g.beginPath();
+  g.moveTo(cx - r * 0.62, cy + r * 0.45);
+  g.lineTo(cx + r * 0.62, cy + r * 0.45);
+  g.lineTo(cx, cy + r * 2.55);
+  g.closePath();
+  g.fill();
+  g.fillStyle = "#ffffff";
+  g.beginPath();
+  g.arc(cx, cy - 0.5, 4.3, 0, Math.PI * 2);
+  g.fill();
+  return g.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+function opacity(stops) {
+  const expr = ["interpolate", ["linear"], ["zoom"]];
+  stops.forEach(([z, v]) => expr.push(z, v));
+  return expr;
+}
+
+export function createMap(container, hooks) {
+  const glyphs = new URL("../fonts/", import.meta.url).href + "{fontstack}/{range}.pbf";
+  const map = new maplibregl.Map({
+    container,
+    style: {
+      version: 8,
+      glyphs,
+      sources: {
+        raster: {
+          type: "raster",
+          tiles: [TILES],
+          tileSize: 256,
+          minzoom: 8,
+          maxzoom: 17,
+          bounds: [BOUNDS.minLng, BOUNDS.minLat, BOUNDS.maxLng, BOUNDS.maxLat],
+        },
+      },
+      layers: [
+        { id: "ocean", type: "background", paint: { "background-color": OCEAN } },
+        {
+          id: "tiles",
+          type: "raster",
+          source: "raster",
+          paint: { "raster-fade-duration": 160 },
+        },
+      ],
+    },
+    center: [(BOUNDS.minLng + BOUNDS.maxLng) / 2, (BOUNDS.minLat + BOUNDS.maxLat) / 2],
+    zoom: 8.4,
+    minZoom: 7.25,
+    maxZoom: 19,
+    maxPitch: 0,
+    pitch: 0,
+    bearing: 0,
+    fadeDuration: 0,
+    attributionControl: false,
+    dragRotate: false,
+    pitchWithRotate: false,
+    touchPitch: false,
+    doubleClickZoom: false,
+    localIdeographFontFamily: false,
+    maxBounds: [
+      [BOUNDS.minLng - 1.35, BOUNDS.minLat - 1.35],
+      [BOUNDS.maxLng + 1.35, BOUNDS.maxLat + 1.35],
+    ],
+    renderWorldCopies: false,
+  });
+
+  let ready = false;
+  let queued = null;
+  let master = [];
+  let chips = new Map();
+  const enabled = new Set();
+  const flags = { areas: true, regions: true, towns: true, districts: true, pinLabels: true };
+
+  map.touchZoomRotate.disableRotation();
+  map.keyboard.disableRotation?.();
+  if (map.scrollZoom.setWheelZoomRate) map.scrollZoom.setWheelZoomRate(1 / 420);
+  if (map.scrollZoom.setZoomRate) map.scrollZoom.setZoomRate(1 / 80);
+
+  map.on("error", (event) => {
+    const message = String(event?.error?.message || event?.error || "");
+    if (/webgl|initialize/i.test(message)) hooks.onGlFail?.(message);
+  });
+
+  map.on("load", () => {
+    try {
+      addImages();
+      addSources();
+      addLayers();
+      installGestures(map);
+      ready = true;
+      fitIsland(false);
+      if (queued) applyData(queued);
+      applyTheme();
+      hooks.onReady?.();
+    } catch (error) {
+      console.error(error);
+    }
+  });
+
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+  window.matchMedia("(prefers-contrast: more)").addEventListener("change", applyTheme);
+  window.addEventListener("resize", applyTheme);
+
+  function addImages() {
+    const seen = new Set();
+    const add = (id, color) => {
+      if (seen.has(id) || map.hasImage(id)) return;
+      seen.add(id);
+      map.addImage(id, pinImage(color), { pixelRatio: 2 });
+    };
+    add("pin-default", "#EA4335");
+  }
+
+  function ensurePin(id, color) {
+    const imageId = `pin-${id}`;
+    if (!map.hasImage(imageId)) map.addImage(imageId, pinImage(color || "#EA4335"), { pixelRatio: 2 });
+  }
+
+  function addSources() {
+    map.addSource("areas", { type: "geojson", data: EMPTY });
+    map.addSource("clustered", {
+      type: "geojson",
+      data: EMPTY,
+      cluster: true,
+      clusterRadius: 52,
+      clusterMaxZoom: 16,
+    });
+    map.addSource("pins", { type: "geojson", data: EMPTY });
+    map.addSource("landmarks", { type: "geojson", data: EMPTY });
+    map.addSource("selected", { type: "geojson", data: EMPTY });
+    for (const id of ["leonida", "region", "county-fade", "county", "town", "d11", "d12", "d13"]) {
+      map.addSource(`lab-${id}`, { type: "geojson", data: EMPTY });
+    }
+  }
+
+  function noFade(paint) {
+    return paint;
+  }
+
+  function addLayers() {
+    map.addLayer({
+      id: "areas-fill",
+      type: "fill",
+      source: "areas",
+      paint: noFade({
+        "fill-color": "#1A73E8",
+        "fill-opacity": opacity([[8, 0.14], [10.6, 0.09], [11.3, 0.06], [12.25, 0]]),
+      }),
+    });
+    map.addLayer({
+      id: "areas-line",
+      type: "line",
+      source: "areas",
+      paint: noFade({
+        "line-color": "#1A73E8",
+        "line-width": 1.5,
+        "line-opacity": opacity([[8, 0.72], [11.2, 0.5], [12.25, 0]]),
+      }),
+    });
+    map.addLayer({
+      id: "clusters",
+      type: "circle",
+      source: "clustered",
+      filter: ["has", "point_count"],
+      maxzoom: 15,
+      paint: noFade({
+        "circle-color": "#1A73E8",
+        "circle-radius": ["interpolate", ["linear"], ["get", "point_count"], 2, 22, 15, 26, 60, 30, 200, 36],
+        "circle-stroke-width": 3,
+        "circle-stroke-color": "#ffffff",
+        "circle-opacity": opacity([[8, 1], [13.25, 1], [14.55, 0]]),
+      }),
+    });
+    map.addLayer({
+      id: "cluster-count",
+      type: "symbol",
+      source: "clustered",
+      filter: ["has", "point_count"],
+      maxzoom: 15,
+      layout: {
+        "text-field": ["get", "point_count_abbreviated"],
+        "text-font": ["Open Sans Bold"],
+        "text-size": 13,
+        "text-allow-overlap": true,
+      },
+      paint: noFade({
+        "text-color": "#ffffff",
+        "text-opacity": opacity([[8, 1], [13.25, 1], [14.55, 0]]),
+      }),
+    });
+    map.addLayer({
+      id: "landmarks",
+      type: "symbol",
+      source: "landmarks",
+      minzoom: 9,
+      maxzoom: 14.7,
+      layout: {
+        "icon-image": ["concat", "pin-", ["get", "chip"]],
+        "icon-anchor": "bottom",
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+        "text-field": ["get", "name"],
+        "text-font": ["Open Sans Bold"],
+        "text-size": 12,
+        "text-anchor": "top",
+        "text-offset": [0, 0.15],
+        "text-optional": true,
+        "text-max-width": 10,
+      },
+      paint: noFade({
+        "icon-opacity": opacity([[9.15, 0], [10.05, 1], [13.15, 1], [14.4, 0]]),
+        "text-color": "#202124",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 1.4,
+        "text-opacity": opacity([[11.7, 0], [12.55, 1], [14.9, 1], [15.7, 0]]),
+      }),
+    });
+    map.addLayer({
+      id: "pins",
+      type: "symbol",
+      source: "pins",
+      minzoom: 12.9,
+      layout: {
+        "icon-image": ["concat", "pin-", ["get", "chip"]],
+        "icon-anchor": "bottom",
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+      },
+      paint: noFade({
+        "icon-opacity": opacity([[13.1, 0], [14.45, 1]]),
+      }),
+    });
+    map.addLayer({
+      id: "pin-labels",
+      type: "symbol",
+      source: "pins",
+      minzoom: 14.9,
+      layout: {
+        "text-field": ["get", "name"],
+        "text-font": ["Open Sans Bold"],
+        "text-size": 12,
+        "text-anchor": "top",
+        "text-offset": [0, 0.2],
+        "text-optional": true,
+        "text-allow-overlap": false,
+        "text-padding": 4,
+        "text-max-width": 9,
+      },
+      paint: noFade({
+        "text-color": "#202124",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 1.35,
+        "text-opacity": opacity([[15.15, 0], [16.15, 1]]),
+      }),
+    });
+    const labelSpecs = [
+      ["leonida", 22, "Open Sans Bold", [[7.6, 0], [8.15, 1], [8.85, 1], [9.5, 0]], true],
+      ["region", 18, "Open Sans Bold", [[7.6, 0], [8.15, 1], [11.15, 1], [12.05, 0]], true],
+      ["county-fade", 15, "Open Sans Bold", [[8.5, 0], [9.15, 1], [10.6, 1], [11.45, 0]], false],
+      ["county", 15, "Open Sans Bold", [[8.5, 0], [9.15, 1], [12.0, 1], [12.85, 0]], false],
+      ["town", 13.5, "Open Sans Regular", [[9.65, 0], [10.35, 1]], false],
+      ["d11", 12.5, "Open Sans Regular", [[10.6, 0], [11.3, 1]], false],
+      ["d12", 12.5, "Open Sans Regular", [[11.55, 0], [12.3, 1]], false],
+      ["d13", 12.5, "Open Sans Regular", [[12.55, 0], [13.3, 1]], false],
+    ];
+    for (const [id, size, font, stops, overlap] of labelSpecs) {
+      map.addLayer({
+        id: `label-${id}`,
+        type: "symbol",
+        source: `lab-${id}`,
+        layout: {
+          "text-field": ["get", "name"],
+          "text-font": [font],
+          "text-size": size,
+          "text-allow-overlap": overlap,
+          "text-optional": !overlap,
+          "text-padding": overlap ? 1 : 6,
+          "text-max-width": 12,
+          "text-letter-spacing": id === "leonida" || id === "region" ? 0.04 : 0,
+        },
+        paint: noFade({
+          "text-color": "#202124",
+          "text-halo-color": "#ffffff",
+          "text-halo-width": id === "leonida" ? 2 : 1.5,
+          "text-opacity": opacity(stops),
+        }),
+      });
+    }
+    map.addLayer({
+      id: "selected-pin",
+      type: "symbol",
+      source: "selected",
+      layout: {
+        "icon-image": ["concat", "pin-", ["get", "chip"]],
+        "icon-anchor": "bottom",
+        "icon-size": 1.18,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+        "text-field": ["get", "name"],
+        "text-font": ["Open Sans Bold"],
+        "text-size": 13,
+        "text-anchor": "right",
+        "text-offset": [-1.15, -1.55],
+        "text-allow-overlap": true,
+        "text-ignore-placement": true,
+        "text-max-width": 10,
+      },
+      paint: noFade({
+        "icon-opacity": 1,
+        "text-color": "#202124",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 1.6,
+        "text-opacity": 1,
+      }),
+    });
+
+    for (const id of ["label-leonida", "label-region", "label-county-fade", "label-county", "label-town", "label-d11", "label-d12", "label-d13", "selected-pin"]) {
+      if (map.getLayer(id)) map.moveLayer(id);
+    }
+    map.on("click", (event) => {
+      const layers = ["selected-pin", "pins", "landmarks", "clusters"].filter((id) => map.getLayer(id));
+      const hits = map.queryRenderedFeatures(event.point, { layers });
+      if (!hits.length) {
+        hooks.onBackground?.();
+        return;
+      }
+      const hit = hits[0];
+      if (hit.layer.id === "clusters") {
+        const source = map.getSource("clustered");
+        Promise.resolve(source.getClusterExpansionZoom(hit.properties.cluster_id)).then((zoom) => {
+          const next = Number(zoom);
+          if (!Number.isFinite(next)) return;
+          map.easeTo({
+            center: hit.geometry.coordinates,
+            zoom: Math.min(16.4, Math.max(next, map.getZoom() + 0.85)),
+            duration: reduced() ? 0 : 450,
+          });
+        }).catch(() => {});
+        return;
+      }
+      hooks.onPlace?.(hit.properties.id);
+    });
+    for (const id of ["pins", "landmarks", "clusters", "selected-pin"]) {
+      map.on("mouseenter", id, () => { map.getCanvas().style.cursor = "pointer"; });
+      map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; });
+    }
+    syncVisibility();
+  }
+
+  function feature(place) {
+    return {
+      type: "Feature",
+      id: place.id,
+      properties: {
+        id: place.id,
+        name: place.name,
+        category: place.category,
+        chip: place.chip,
+        area: place.area,
+      },
+      geometry: { type: "Point", coordinates: [place.lng, place.lat] },
+    };
+  }
+
+  function collection(features) {
+    return { type: "FeatureCollection", features };
+  }
+
+  function applyData(data) {
+    queued = data;
+    chips = new Map(data.chips.map((chip) => [chip.id, chip]));
+    for (const chip of data.chips) ensurePin(chip.id, chip.pin);
+    master = data.places.map(feature);
+    const buckets = {
+      leonida: [], region: [], "county-fade": [], county: [], town: [], d11: [], d12: [], d13: [],
+    };
+    for (const label of data.labels) {
+      const item = {
+        type: "Feature",
+        properties: { name: label.name },
+        geometry: { type: "Point", coordinates: [label.lng, label.lat] },
+      };
+      if (label.tier === "region" && label.z1) buckets.leonida.push(item);
+      else if (label.tier === "region") buckets.region.push(item);
+      else if (label.tier === "county" && label.z1) buckets["county-fade"].push(item);
+      else if (label.tier === "county") buckets.county.push(item);
+      else if (label.tier === "town") buckets.town.push(item);
+      else if ((label.z0 || 12) <= 11) buckets.d11.push(item);
+      else if (label.z0 === 12) buckets.d12.push(item);
+      else buckets.d13.push(item);
+    }
+    for (const [id, features] of Object.entries(buckets)) {
+      map.getSource(`lab-${id}`).setData(collection(features));
+    }
+    map.getSource("areas").setData({
+      type: "FeatureCollection",
+      features: data.areas.map((area) => ({
+        type: "Feature",
+        properties: { name: area.name },
+        geometry: { type: "Polygon", coordinates: [area.ring] },
+      })),
+    });
+    refreshFilters();
+  }
+
+  function refreshFilters() {
+    if (!ready) return;
+    const places = master.filter((item) => enabled.has(item.properties.chip));
+    const landmarks = places.filter((item) => item.properties.chip === "landmarks");
+    map.getSource("clustered").setData(collection(places));
+    map.getSource("pins").setData(collection(places));
+    map.getSource("landmarks").setData(collection(landmarks));
+  }
+
+  function syncVisibility() {
+    if (!ready) return;
+    const show = (ids, on) => {
+      for (const id of ids) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+    };
+    show(["areas-fill", "areas-line"], flags.areas);
+    show(["label-leonida", "label-region", "label-county-fade", "label-county"], flags.regions);
+    show(["label-town"], flags.towns);
+    show(["label-d11", "label-d12", "label-d13"], flags.districts);
+    show(["pin-labels"], flags.pinLabels);
+  }
+
+  function applyTheme() {
+    if (!ready) return;
+    const dark = darkScheme();
+    const scale = fontScale();
+    const text = dark ? "#f1f3f4" : "#202124";
+    const halo = dark ? "#202124" : "#ffffff";
+    const haloWidth = window.matchMedia("(prefers-contrast: more)").matches ? 2.3 : (dark ? 1.9 : 1.45);
+    const area = dark ? "#8AB4F8" : "#1A73E8";
+    const cluster = dark ? "#8AB4F8" : "#1A73E8";
+    const clusterText = dark ? "#202124" : "#ffffff";
+    map.setPaintProperty("areas-fill", "fill-color", area);
+    map.setPaintProperty("areas-line", "line-color", area);
+    map.setPaintProperty("clusters", "circle-color", cluster);
+    map.setPaintProperty("cluster-count", "text-color", clusterText);
+    map.setLayoutProperty("cluster-count", "text-size", 13 * scale);
+    const textLayers = [
+      ["landmarks", 12],
+      ["pin-labels", 12],
+      ["selected-pin", 13],
+      ["label-leonida", 22],
+      ["label-region", 18],
+      ["label-county-fade", 15],
+      ["label-county", 15],
+      ["label-town", 13.5],
+      ["label-d11", 12.5],
+      ["label-d12", 12.5],
+      ["label-d13", 12.5],
+    ];
+    for (const [id, size] of textLayers) {
+      if (!map.getLayer(id)) continue;
+      map.setPaintProperty(id, "text-color", text);
+      map.setPaintProperty(id, "text-halo-color", halo);
+      map.setPaintProperty(id, "text-halo-width", id.startsWith("label-") ? haloWidth : Math.max(1.2, haloWidth - 0.15));
+      map.setLayoutProperty(id, "text-size", size * scale);
+    }
+  }
+
+  function chromePadding(bottomOverride) {
+    const height = map.getContainer().clientHeight || window.innerHeight;
+    const chrome = document.querySelector(".chrome");
+    let top = 120;
+    if (chrome && getComputedStyle(chrome).opacity !== "0") {
+      top = Math.ceil(chrome.getBoundingClientRect().bottom) + 10;
+    } else {
+      top = 28 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sat")) || 0);
+    }
+    let bottom = bottomOverride == null ? 24 : bottomOverride;
+    const maxBottom = Math.max(0, height - top - 90);
+    bottom = clamp(bottom, 0, maxBottom);
+    return { top, bottom, left: 16, right: 58 };
+  }
+
+  function afterLoad(fn) {
+    if (ready) fn();
+    else map.once("load", fn);
+  }
+
+  function fitIsland(animate) {
+    afterLoad(() => {
+      const pad = chromePadding(24);
+      const width = map.getContainer().clientWidth || window.innerWidth;
+      const height = map.getContainer().clientHeight || window.innerHeight;
+      const availW = Math.max(120, width - pad.left - pad.right);
+      const availH = Math.max(120, height - pad.top - pad.bottom);
+      // The whole published map is one tile across at zoom 8.
+      const zoom = clamp(Math.min(Math.log2(availW), Math.log2(availH)), map.getMinZoom(), 10.5);
+      const camera = {
+        center: [(BOUNDS.minLng + BOUNDS.maxLng) / 2, (BOUNDS.minLat + BOUNDS.maxLat) / 2],
+        zoom,
+        bearing: 0,
+        pitch: 0,
+        padding: pad,
+      };
+      if (animate && !reduced()) map.easeTo({ ...camera, duration: 650 });
+      else map.jumpTo(camera);
+    });
+  }
+
+  function flyTo(lng, lat, bottomPx) {
+    afterLoad(() => {
+      const zoom = clamp(Math.max(map.getZoom(), 16.15), map.getMinZoom(), 18.25);
+      const options = {
+        center: [lng, lat],
+        zoom,
+        padding: chromePadding(bottomPx),
+        essential: true,
+      };
+      if (reduced()) map.jumpTo(options);
+      else map.easeTo({ ...options, duration: 700 });
+    });
+  }
+
+  function select(place) {
+    afterLoad(() => {
+      if (!place) {
+        map.getSource("selected").setData(EMPTY);
+        return;
+      }
+      ensurePin(place.chip, chips.get(place.chip)?.pin);
+      map.getSource("selected").setData(collection([feature(place)]));
+      if (map.getLayer("pin-labels")) map.setFilter("pin-labels", ["!=", ["get", "id"], place.id]);
+    });
+  }
+
+  function clearSelect() {
+    afterLoad(() => {
+      map.getSource("selected").setData(EMPTY);
+      if (map.getLayer("pin-labels")) map.setFilter("pin-labels", null);
+    });
+  }
+
+  return {
+    map,
+    setData(data) {
+      if (!ready) queued = data;
+      else applyData(data);
+    },
+    setEnabled(ids) {
+      enabled.clear();
+      ids.forEach((id) => enabled.add(id));
+      refreshFilters();
+    },
+    setFlags(next) {
+      Object.assign(flags, next);
+      syncVisibility();
+    },
+    select,
+    clearSelect,
+    flyTo,
+    fitIsland,
+    zoomBy(delta) {
+      const zoom = clamp(map.getZoom() + delta, map.getMinZoom(), map.getMaxZoom());
+      if (reduced()) map.jumpTo({ zoom });
+      else map.easeTo({ zoom, duration: 220 });
+    },
+    applyTheme,
+  };
+}
+
+function installGestures(map) {
+  const el = map.getCanvasContainer();
+  el.style.touchAction = "none";
+  let tap = null;
+  let one = null;
+  let drag = null;
+  let duo = null;
+
+  const point = (touch) => {
+    const rect = el.getBoundingClientRect();
+    return [touch.clientX - rect.left, touch.clientY - rect.top];
+  };
+
+  el.addEventListener("touchstart", (event) => {
+    if (event.touches.length >= 2) {
+      if (drag) {
+        drag = null;
+        if (!map.dragPan.isEnabled()) map.dragPan.enable();
+      }
+      const [a, b] = event.touches;
+      duo = {
+        t: performance.now(),
+        ax: a.clientX,
+        ay: a.clientY,
+        bx: b.clientX,
+        by: b.clientY,
+        moved: false,
+      };
+      tap = null;
+      one = null;
+      return;
+    }
+    const touch = event.touches[0];
+    one = { x: touch.clientX, y: touch.clientY, moved: false };
+    const now = performance.now();
+    if (tap && now - tap.t < 280 && Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) < 32) {
+      drag = {
+        y: touch.clientY,
+        zoom: map.getZoom(),
+        around: map.unproject(point(touch)),
+        moved: false,
+        lastY: touch.clientY,
+        lastT: now,
+        vel: 0,
+      };
+      map.dragPan.disable();
+      tap = null;
+    }
+  }, { passive: true });
+
+  el.addEventListener("touchmove", (event) => {
+    if (event.touches.length >= 2) {
+      if (duo) {
+        const [a, b] = event.touches;
+        if (Math.hypot(a.clientX - duo.ax, a.clientY - duo.ay) > 12 || Math.hypot(b.clientX - duo.bx, b.clientY - duo.by) > 12) {
+          duo.moved = true;
+        }
+      }
+      return;
+    }
+    const touch = event.touches[0];
+    if (one && Math.hypot(touch.clientX - one.x, touch.clientY - one.y) > 10) one.moved = true;
+    if (!drag) return;
+    const dy = drag.y - touch.clientY;
+    if (Math.abs(dy) > 6) drag.moved = true;
+    if (!drag.moved) return;
+    event.preventDefault();
+    const now = performance.now();
+    drag.vel = (drag.lastY - touch.clientY) / Math.max(1, now - drag.lastT);
+    drag.lastY = touch.clientY;
+    drag.lastT = now;
+    const zoom = clamp(drag.zoom + dy / 168, map.getMinZoom(), map.getMaxZoom());
+    map.jumpTo({ zoom, around: drag.around });
+  }, { passive: false });
+
+  el.addEventListener("touchend", (event) => {
+    if (event.touches.length === 0 && duo && !duo.moved && performance.now() - duo.t < 280) {
+      const rect = el.getBoundingClientRect();
+      const around = map.unproject([
+        (duo.ax + duo.bx) / 2 - rect.left,
+        (duo.ay + duo.by) / 2 - rect.top,
+      ]);
+      map.easeTo({
+        zoom: Math.max(map.getMinZoom(), map.getZoom() - 1),
+        around,
+        duration: reduced() ? 0 : 260,
+      });
+      duo = null;
+      tap = null;
+    }
+    if (event.touches.length < 2) duo = null;
+    if (drag && event.touches.length === 0) {
+      if (!drag.moved) {
+        map.easeTo({
+          zoom: Math.min(map.getMaxZoom(), drag.zoom + 1),
+          around: drag.around,
+          duration: reduced() ? 0 : 280,
+        });
+      } else if (Math.abs(drag.vel) > 0.25) {
+        const extra = clamp(drag.vel * 80, -0.8, 0.8);
+        map.easeTo({
+          zoom: clamp(map.getZoom() + extra, map.getMinZoom(), map.getMaxZoom()),
+          around: drag.around,
+          duration: reduced() ? 0 : 200,
+        });
+      }
+      drag = null;
+      if (!map.dragPan.isEnabled()) map.dragPan.enable();
+      one = null;
+      return;
+    }
+    if (event.touches.length === 0 && one && !one.moved) {
+      tap = { x: one.x, y: one.y, t: performance.now() };
+    }
+    if (event.touches.length === 0) one = null;
+  }, { passive: true });
+
+  el.addEventListener("dblclick", (event) => {
+    if (event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) return;
+    event.preventDefault();
+    const rect = el.getBoundingClientRect();
+    map.easeTo({
+      zoom: Math.min(map.getMaxZoom(), map.getZoom() + 1),
+      around: map.unproject([event.clientX - rect.left, event.clientY - rect.top]),
+      duration: reduced() ? 0 : 280,
+    });
+  });
+}

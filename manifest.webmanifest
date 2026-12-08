@@ -1,0 +1,26 @@
+{
+  "name": "Leonida Map",
+  "short_name": "Leonida",
+  "description": "A mobile map of Leonida. Opens straight onto the map.",
+  "lang": "en-GB",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#4991a9",
+  "theme_color": "#1A73E8",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
