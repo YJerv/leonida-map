@@ -930,14 +930,23 @@ body[data-sheet="closed"] .similar-tray { display: none !important; }
 }
 .filter-group, .filter-sub { border-bottom: 1px solid var(--line); }
 .filter-group > summary, .filter-sub > summary {
-  min-height: 3.5rem;
+  min-height: 48px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
+  gap: 8px;
+  padding: 0 12px 0 4px;
   font-weight: 500;
   cursor: pointer;
   list-style: none;
+}
+.tri-hit {
+  width: 48px;
+  height: 48px;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  cursor: pointer;
 }
 .filter-group > summary::-webkit-details-marker,
 .filter-sub > summary::-webkit-details-marker { display: none; }

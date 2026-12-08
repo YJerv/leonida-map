@@ -697,12 +697,24 @@ function groupKeys(id) {
   return group.subs.flatMap((sub) => sub.categories.map((cat) => cat.key));
 }
 
+function subKeys(id) {
+  for (const group of state.taxonomy?.groups || []) {
+    const sub = group.subs.find((item) => item.id === id);
+    if (sub) return sub.categories.map((cat) => cat.key);
+  }
+  return [];
+}
+
+function keysForBox(box) {
+  return box.dataset.sub ? subKeys(box.dataset.sub) : groupKeys(box.dataset.group);
+}
+
 function syncFilters() {
   document.querySelectorAll("#filters-body input[data-key]").forEach((box) => {
     box.checked = state.allowed.has(box.dataset.key);
   });
   document.querySelectorAll("#filters-body input.tri").forEach((box) => {
-    const keys = groupKeys(box.dataset.group);
+    const keys = keysForBox(box);
     const on = keys.filter((key) => state.allowed.has(key)).length;
     box.indeterminate = on > 0 && on < keys.length;
     box.checked = keys.length > 0 && on === keys.length;
@@ -710,8 +722,8 @@ function syncFilters() {
   });
 }
 
-function setGroup(id, on) {
-  for (const key of groupKeys(id)) {
+function setKeys(keys, on) {
+  for (const key of keys) {
     if (on) state.allowed.add(key);
     else state.allowed.delete(key);
   }
@@ -724,8 +736,8 @@ function renderFilters() {
   if (!state.taxonomy) return;
   const open = new Set([...root.querySelectorAll("details[open]")].map((el) => el.dataset.node));
   root.innerHTML = `<div class="filter-actions"><button type="button" id="show-all">Show all</button><button type="button" id="hide-all">Hide all</button></div>${
-    state.taxonomy.groups.map((group) => `<details class="filter-group" data-node="${group.id}" ${open.has(group.id) ? "open" : ""}><summary><input class="tri" type="checkbox" data-group="${group.id}" aria-label="Select all in ${escapeHtml(group.label)}"><span>${escapeHtml(group.label)}</span><small>${group.count.toLocaleString("en-GB")}</small></summary>${
-      group.subs.map((sub) => `<details class="filter-sub" data-node="${sub.id}" ${open.has(sub.id) ? "open" : ""}><summary><span class="chip-ico" style="--ico:url('../vendor/icons/${sub.icon}.svg')"></span>${escapeHtml(sub.label)} <small>${sub.count.toLocaleString("en-GB")}</small></summary>${
+    state.taxonomy.groups.map((group) => `<details class="filter-group" data-node="${group.id}" ${open.has(group.id) ? "open" : ""}><summary><label class="tri-hit"><input class="tri" type="checkbox" data-group="${group.id}" aria-label="Select all in ${escapeHtml(group.label)}"></label><span>${escapeHtml(group.label)}</span><small>${group.count.toLocaleString("en-GB")}</small></summary>${
+      group.subs.map((sub) => `<details class="filter-sub" data-node="${sub.id}" ${open.has(sub.id) ? "open" : ""}><summary><label class="tri-hit"><input class="tri" type="checkbox" data-sub="${sub.id}" aria-label="Select all in ${escapeHtml(sub.label)}"></label><span class="chip-ico" style="--ico:url('../vendor/icons/${sub.icon}.svg')"></span><span>${escapeHtml(sub.label)}</span> <small>${sub.count.toLocaleString("en-GB")}</small></summary>${
         sub.categories.map((cat) => `<label class="check-row"><input type="checkbox" data-key="${cat.key}" ${state.allowed.has(cat.key) ? "checked" : ""}><span>${escapeHtml(cat.name)}</span><small>${cat.count.toLocaleString("en-GB")}</small></label>`).join("")
       }</details>`).join("")
     }</details>`).join("")
@@ -773,13 +785,15 @@ document.getElementById("you-list").addEventListener("click", (event) => {
   }
 });
 document.getElementById("filters-body").addEventListener("click", (event) => {
-  const tri = event.target.closest("input.tri");
-  if (tri) {
+  const hit = event.target.closest(".tri-hit, input.tri");
+  if (hit) {
     event.preventDefault();
     event.stopPropagation();
-    const keys = groupKeys(tri.dataset.group);
+    const tri = hit.matches("input.tri") ? hit : hit.querySelector("input.tri");
+    const keys = keysForBox(tri);
     const allOn = keys.length > 0 && keys.every((key) => state.allowed.has(key));
-    setGroup(tri.dataset.group, !allOn);
+    setKeys(keys, !allOn);
+    setTimeout(syncFilters, 0);
     return;
   }
   if (event.target.id === "show-all" || event.target.id === "hide-all") {

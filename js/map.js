@@ -294,7 +294,8 @@ export function createMap(container, hooks) {
             "raster-brightness-max": 0.98,
             "raster-hue-rotate": 8,
           } : {
-            "raster-fade-duration": 160,
+            "raster-fade-duration": 0,
+            "raster-resampling": "nearest",
             "raster-saturation": 0,
             "raster-contrast": 0,
             "raster-brightness-min": 0,
@@ -308,6 +309,7 @@ export function createMap(container, hooks) {
     zoom: 8.4,
     minZoom: 7.25,
     maxZoom: 19,
+    pixelRatio: Math.min(window.devicePixelRatio || 1, 3),
     maxPitch: 0,
     pitch: 0,
     bearing: 0,
@@ -784,6 +786,8 @@ export function createMap(container, hooks) {
       map.setPaintProperty("tiles", "raster-brightness-min", dark ? 0.06 : 0);
       map.setPaintProperty("tiles", "raster-brightness-max", dark ? 0.98 : 1);
       map.setPaintProperty("tiles", "raster-hue-rotate", dark ? 8 : 0);
+      map.setPaintProperty("tiles", "raster-fade-duration", 0);
+      map.setPaintProperty("tiles", "raster-resampling", "nearest");
     }
     if (map.getLayer("me-dot")) {
       map.setPaintProperty("me-dot", "circle-color", hereColor);
