@@ -47,7 +47,7 @@
       </svg>
     </button>
     <div class="fab-spacer"></div>
-    <button type="button" class="fab" id="centre-btn" aria-label="Centre map">
+    <button type="button" class="fab" id="centre-btn" aria-label="My location" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"></circle>
         <path d="M12 2.8v3.2M12 18v3.2M2.8 12h3.2M18 12h3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>
@@ -73,8 +73,19 @@
 
   <p class="credit">Map and location data: GTAVIMap by jeanropke</p>
 
+  <p class="loc-hint" id="loc-hint" hidden>Tap the map to set your location</p>
   <button type="button" class="similar-pill" id="similar-pill" hidden>Similar places</button>
   <div class="similar-tray hscroll" id="similar-tray" hidden></div>
+
+  <section class="loc-sheet" id="loc-sheet" role="dialog" aria-labelledby="loc-title" hidden>
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
+    <h2 id="loc-title">My location</h2>
+    <p>This is where you are in the game. Search and the category lists start from here.</p>
+    <div class="sheet-actions">
+      <button type="button" class="act act-primary" id="loc-centre">Centre here</button>
+      <button type="button" class="act" id="loc-clear">Clear</button>
+    </div>
+  </section>
 
   <section class="sheet" id="sheet" role="dialog" aria-labelledby="sheet-title" aria-hidden="true" inert>
     <div class="sheet-handle" id="sheet-handle"><span></span></div>

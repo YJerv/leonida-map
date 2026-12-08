@@ -3,14 +3,17 @@ import { createSheet } from "./sheet.js";
 
 const LAYER_KEY = "leonida-map-layers-v1";
 const SAVE_KEY = "leonida-map-saved-v1";
+const HERE_KEY = "leonida-map-here-v1";
 
 const state = {
   places: [],
   byId: new Map(),
   chips: [],
   enabled: new Set(),
-  labels: { areas: true, regions: true, towns: true, districts: true, pinLabels: true },
+  labels: { regions: true, towns: true, districts: true, pinLabels: true },
   saved: new Set(),
+  here: null,
+  placing: false,
   activeSuggest: -1,
 };
 
@@ -80,8 +83,17 @@ const mapApi = createMap(document.getElementById("map"), {
   onBackground: () => {
     closeSuggest();
     closeLayers();
+    closeLoc();
     sheet.collapse();
   },
+  onLongPress: (lngLat) => setHere(lngLat.lng, lngLat.lat),
+  onMapTap: (lngLat) => {
+    if (state.placing) setHere(lngLat.lng, lngLat.lat);
+  },
+  isPlacing: () => state.placing,
+  onHere: () => openLoc(),
+  onHereMove: (lngLat) => rememberHere(lngLat.lng, lngLat.lat, false),
+  onHereMoveEnd: (lngLat) => rememberHere(lngLat.lng, lngLat.lat, true),
   onGlFail: () => {
     const note = document.createElement("p");
     note.className = "map-error";
@@ -121,6 +133,8 @@ function openPlace(place) {
   if (!place) return;
   closeSuggest();
   closeLayers();
+  closeLoc();
+  setPlacing(false);
   if (!state.enabled.has(place.chip)) {
     state.enabled.add(place.chip);
     persist();
@@ -162,12 +176,15 @@ function renderChips() {
 }
 
 function toggleChip(id) {
-  if (state.enabled.has(id)) state.enabled.delete(id);
-  else state.enabled.add(id);
+  const turningOn = !state.enabled.has(id);
+  if (turningOn) state.enabled.add(id);
+  else state.enabled.delete(id);
   persist();
   renderChips();
   renderLayers();
   mapApi.setEnabled(state.enabled);
+  if (turningOn) showNearest(state.chips.find((chip) => chip.id === id));
+  else if (state.suggestKind === id) closeSuggest();
 }
 
 chipsEl.addEventListener("click", (event) => {
@@ -176,7 +193,6 @@ chipsEl.addEventListener("click", (event) => {
 });
 
 const labelRows = [
-  ["areas", "Approximate areas", "Shaded guides, not official borders"],
   ["regions", "Region names", "Counties and the large places"],
   ["towns", "Town names", "Shown as you zoom in"],
   ["districts", "District names", "Neighbourhoods at closer zoom"],
@@ -211,7 +227,7 @@ layersBody.addEventListener("click", (event) => {
   } else if (chip) {
     toggleChip(chip.dataset.chip);
   } else if (event.target.closest("#reset-layers")) {
-    state.labels = { areas: true, regions: true, towns: true, districts: true, pinLabels: true };
+    state.labels = { regions: true, towns: true, districts: true, pinLabels: true };
     state.enabled = new Set(state.chips.filter((item) => item.defaultOn).map((item) => item.id));
     persist();
     mapApi.setFlags(state.labels);
@@ -245,23 +261,82 @@ function highlight(text, query) {
   return `${escapeHtml(text.slice(0, index))}<mark>${escapeHtml(text.slice(index, index + query.length))}</mark>${escapeHtml(text.slice(index + query.length))}`;
 }
 
+const WORD_GROUPS = [
+  ["shop", "shops", "store", "stores"],
+  ["gun", "guns", "weapon", "weapons"],
+  ["car", "cars", "vehicle", "vehicles"],
+  ["boat", "boats"],
+  ["plane", "planes", "aircraft", "air"],
+  ["bike", "bikes", "bicycle", "bicycles"],
+  ["food", "cafe", "bar", "restaurant"],
+  ["fuel", "gas", "petrol"],
+  ["landmark", "landmarks"],
+  ["collectible", "collectibles"],
+];
+
+function wordForms(token) {
+  const group = WORD_GROUPS.find((words) => words.includes(token));
+  return group || [token];
+}
+
+function matchesQuery(place, query) {
+  const chip = state.chips.find((item) => item.id === place.chip);
+  const blob = `${place.name} ${place.category} ${chip?.label || ""}`.toLowerCase();
+  if (blob.includes(query)) return 0;
+  const parts = query.split(/[^a-z0-9]+/).filter((part) => part.length > 1);
+  if (!parts.length || !parts.every((part) => wordForms(part).some((word) => blob.includes(word)))) return 9;
+  return place.name.toLowerCase().includes(query) ? 1 : 2;
+}
+
+function lngLatToGame(lng, lat) {
+  const n = 256;
+  const r = (lng + 180) / 360;
+  const i = 0.5 * (1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI);
+  return {
+    x: -15872 + (r * n - 127) * 24576,
+    y: 13312 - (i * n - 127) * 24576,
+  };
+}
+
+function formatDistance(metres) {
+  if (!Number.isFinite(metres)) return "";
+  if (metres < 30) return "Here";
+  if (metres < 950) return `${Math.max(10, Math.round(metres / 10) * 10)} m`;
+  const km = metres / 1000;
+  return `${km < 10 ? km.toFixed(1) : Math.round(km)} km`;
+}
+
+function referencePoint() {
+  if (state.here) return state.here;
+  const center = mapApi.getCenter();
+  return { ...center, ...lngLatToGame(center.lng, center.lat) };
+}
+
+function metresFrom(place, origin) {
+  return Math.hypot(place.x - origin.x, place.y - origin.y);
+}
+
 function suggestions(query) {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
+  const origin = referencePoint();
   const ranked = [];
   for (const place of state.places) {
-    const name = place.name.toLowerCase();
-    const category = place.category.toLowerCase();
-    let score = 9;
-    if (name.startsWith(needle)) score = 0;
-    else if (name.split(/\s+/).some((word) => word.startsWith(needle))) score = 1;
-    else if (name.includes(needle)) score = 2;
-    else if (category.includes(needle)) score = 3;
-    else continue;
-    ranked.push({ place, score });
+    const score = matchesQuery(place, needle);
+    if (score === 9) continue;
+    ranked.push({ place, score, metres: metresFrom(place, origin) });
   }
-  ranked.sort((a, b) => a.score - b.score || a.place.name.localeCompare(b.place.name, "en-GB") || String(a.place.area).localeCompare(String(b.place.area), "en-GB"));
+  ranked.sort((a, b) => a.metres - b.metres || a.score - b.score || a.place.name.localeCompare(b.place.name, "en-GB"));
   return ranked.slice(0, 8);
+}
+
+function nearestInChip(chip) {
+  const origin = referencePoint();
+  return state.places
+    .filter((place) => place.chip === chip.id)
+    .map((place) => ({ place, score: 3, metres: metresFrom(place, origin) }))
+    .sort((a, b) => a.metres - b.metres || a.place.name.localeCompare(b.place.name, "en-GB"))
+    .slice(0, 8);
 }
 
 function closeSuggest() {
@@ -270,26 +345,31 @@ function closeSuggest() {
   input.setAttribute("aria-expanded", "false");
   input.setAttribute("aria-activedescendant", "");
   state.activeSuggest = -1;
+  state.suggestKind = "";
 }
 
-function renderSuggest(items, query) {
-  if (!query.trim()) {
-    closeSuggest();
-    return;
-  }
+function renderSuggest(items, query, heading) {
   if (!items.length) {
     suggestEl.hidden = false;
-    suggestEl.innerHTML = `<li><button type="button" disabled><span class="s-name">No places found</span></button></li>`;
+    suggestEl.innerHTML = `${heading ? `<li class="suggest-note">${escapeHtml(heading)}</li>` : ""}<li><button type="button" disabled><span class="s-name">No places found</span></button></li>`;
     input.setAttribute("aria-expanded", "true");
     return;
   }
   suggestEl.hidden = false;
   input.setAttribute("aria-expanded", "true");
-  suggestEl.innerHTML = items.map(({ place }, index) => `
+  const note = heading ? `<li class="suggest-note">${escapeHtml(heading)}</li>` : "";
+  suggestEl.innerHTML = note + items.map(({ place, metres }, index) => `
     <li><button type="button" role="option" id="opt-${index}" data-id="${escapeHtml(place.id)}" aria-selected="${index === state.activeSuggest}">
-      <span class="s-name">${highlight(place.name, query)}</span>
-      <span class="s-meta">${escapeHtml(place.category)}${place.area ? ` · ${escapeHtml(place.area)}` : ""}</span>
+      <span class="s-name">${query ? highlight(place.name, query) : escapeHtml(place.name)}</span>
+      <span class="s-meta">${escapeHtml(place.category)}${place.area ? ` · ${escapeHtml(place.area)}` : ""} · ${formatDistance(metres)}</span>
     </button></li>`).join("");
+}
+
+function showNearest(chip) {
+  if (!chip) return;
+  state.suggestKind = chip.id;
+  state.activeSuggest = -1;
+  renderSuggest(nearestInChip(chip), "", `Nearest ${chip.label.toLowerCase()}`);
 }
 
 let searchTimer = 0;
@@ -297,8 +377,14 @@ input.addEventListener("input", () => {
   clearBtn.hidden = !input.value;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
+    const query = input.value.trim();
+    if (!query) {
+      closeSuggest();
+      return;
+    }
     state.activeSuggest = -1;
-    renderSuggest(suggestions(input.value), input.value.trim());
+    state.suggestKind = "search";
+    renderSuggest(suggestions(query), query);
   }, 40);
 });
 clearBtn.addEventListener("click", () => {
@@ -346,12 +432,27 @@ document.getElementById("zoom-in").addEventListener("click", () => mapApi.zoomBy
 document.getElementById("zoom-out").addEventListener("click", () => mapApi.zoomBy(-1));
 document.getElementById("centre-btn").addEventListener("click", () => {
   closeLayers();
-  mapApi.fitIsland(true);
+  if (state.placing) {
+    setPlacing(false);
+    return;
+  }
+  if (state.here) {
+    mapApi.centreOn(state.here.lng, state.here.lat);
+    openLoc();
+    return;
+  }
+  setPlacing(true);
 });
+document.getElementById("loc-centre").addEventListener("click", () => {
+  if (state.here) mapApi.centreOn(state.here.lng, state.here.lat);
+});
+document.getElementById("loc-clear").addEventListener("click", () => clearHere());
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (!suggestEl.hidden) closeSuggest();
     else if (!layersEl.hidden) closeLayers();
+    else if (state.placing) setPlacing(false);
+    else if (!locSheet.hidden) closeLoc();
     else if (sheet.mode() !== "closed") sheet.close();
   }
 });
@@ -360,6 +461,62 @@ const chrome = document.querySelector(".chrome");
 new ResizeObserver(() => {
   document.documentElement.style.setProperty("--chrome-bottom", `${Math.ceil(chrome.getBoundingClientRect().bottom)}px`);
 }).observe(chrome);
+
+const locSheet = document.getElementById("loc-sheet");
+const locHint = document.getElementById("loc-hint");
+const centreBtn = document.getElementById("centre-btn");
+
+function setLocVisible(open) {
+  const height = open ? locSheet.offsetHeight : 0;
+  document.documentElement.style.setProperty("--loc-visible", `${height}px`);
+}
+
+function openLoc() {
+  if (sheet.mode() !== "closed") sheet.close();
+  locSheet.hidden = false;
+  requestAnimationFrame(() => setLocVisible(true));
+}
+
+function closeLoc() {
+  locSheet.hidden = true;
+  setLocVisible(false);
+}
+
+function setPlacing(on) {
+  state.placing = on;
+  locHint.hidden = !on;
+  centreBtn.classList.toggle("is-placing", on);
+  centreBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) closeLoc();
+}
+
+function rememberHere(lng, lat, persistIt) {
+  const game = lngLatToGame(lng, lat);
+  state.here = { lng, lat, x: game.x, y: game.y };
+  mapApi.setHere(state.here);
+  centreBtn.classList.add("is-on");
+  if (persistIt) localStorage.setItem(HERE_KEY, JSON.stringify({ lng, lat }));
+}
+
+function setHere(lng, lat) {
+  setPlacing(false);
+  rememberHere(lng, lat, true);
+  openLoc();
+}
+
+function clearHere() {
+  state.here = null;
+  localStorage.removeItem(HERE_KEY);
+  mapApi.setHere(null);
+  centreBtn.classList.remove("is-on");
+  closeLoc();
+}
+
+function restoreHere() {
+  const stored = readJson(HERE_KEY, null);
+  if (!stored || !Number.isFinite(stored.lng) || !Number.isFinite(stored.lat)) return;
+  rememberHere(stored.lng, stored.lat, false);
+}
 
 function expand(doc) {
   return doc.places.map((row) => ({
@@ -394,10 +551,9 @@ function restoreLayers(chips) {
 
 async function load() {
   try {
-    const [placesDoc, labelsDoc, areasDoc] = await Promise.all([
+    const [placesDoc, labelsDoc] = await Promise.all([
       fetch("data/places.json").then((response) => response.json()),
       fetch("data/labels.json").then((response) => response.json()),
-      fetch("data/areas.json").then((response) => response.json()),
     ]);
     state.places = expand(placesDoc);
     state.byId = new Map(state.places.map((place) => [place.id, place]));
@@ -410,8 +566,8 @@ async function load() {
       chips: placesDoc.chips,
       places: state.places,
       labels: labelsDoc.labels,
-      areas: areasDoc.areas,
     });
+    restoreHere();
     const hash = decodeURIComponent(location.hash.replace(/^#p=/, ""));
     if (location.hash.startsWith("#p=") && state.byId.has(hash)) openPlace(state.byId.get(hash));
   } catch (error) {

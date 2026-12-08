@@ -116,7 +116,8 @@ export function createMap(container, hooks) {
   let master = [];
   let chips = new Map();
   const enabled = new Set();
-  const flags = { areas: true, regions: true, towns: true, districts: true, pinLabels: true };
+  const flags = { regions: true, towns: true, districts: true, pinLabels: true };
+  let here = null;
 
   map.touchZoomRotate.disableRotation();
   map.keyboard.disableRotation?.();
@@ -133,7 +134,17 @@ export function createMap(container, hooks) {
       addImages();
       addSources();
       addLayers();
-      installGestures(map);
+      map.armSkip = () => {
+        map.__skipClick = true;
+        clearTimeout(map.__skipTimer);
+        map.__skipTimer = setTimeout(() => { map.__skipClick = false; }, 350);
+      };
+      installGestures(map, {
+        hitHere,
+        onLongPress: (lngLat) => hooks.onLongPress?.(lngLat),
+        onHereMove: (lngLat) => hooks.onHereMove?.(lngLat),
+        onHereMoveEnd: (lngLat) => hooks.onHereMoveEnd?.(lngLat),
+      });
       ready = true;
       fitIsland(false);
       if (queued) applyData(queued);
@@ -164,7 +175,7 @@ export function createMap(container, hooks) {
   }
 
   function addSources() {
-    map.addSource("areas", { type: "geojson", data: EMPTY });
+    map.addSource("me", { type: "geojson", data: EMPTY });
     map.addSource("clustered", {
       type: "geojson",
       data: EMPTY,
@@ -185,25 +196,6 @@ export function createMap(container, hooks) {
   }
 
   function addLayers() {
-    map.addLayer({
-      id: "areas-fill",
-      type: "fill",
-      source: "areas",
-      paint: noFade({
-        "fill-color": "#1A73E8",
-        "fill-opacity": opacity([[8, 0.14], [10.6, 0.09], [11.3, 0.06], [12.25, 0]]),
-      }),
-    });
-    map.addLayer({
-      id: "areas-line",
-      type: "line",
-      source: "areas",
-      paint: noFade({
-        "line-color": "#1A73E8",
-        "line-width": 1.5,
-        "line-opacity": opacity([[8, 0.72], [11.2, 0.5], [12.25, 0]]),
-      }),
-    });
     map.addLayer({
       id: "clusters",
       type: "circle",
@@ -361,10 +353,44 @@ export function createMap(container, hooks) {
       }),
     });
 
-    for (const id of ["label-leonida", "label-region", "label-county-fade", "label-county", "label-town", "label-d11", "label-d12", "label-d13", "selected-pin"]) {
+    map.addLayer({
+      id: "me-halo",
+      type: "circle",
+      source: "me",
+      paint: {
+        "circle-radius": 22,
+        "circle-color": "#1A73E8",
+        "circle-opacity": 0.28,
+      },
+    });
+    map.addLayer({
+      id: "me-dot",
+      type: "circle",
+      source: "me",
+      paint: {
+        "circle-radius": 8,
+        "circle-color": "#1A73E8",
+        "circle-stroke-width": 3,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+
+    for (const id of ["label-leonida", "label-region", "label-county-fade", "label-county", "label-town", "label-d11", "label-d12", "label-d13", "selected-pin", "me-halo", "me-dot"]) {
       if (map.getLayer(id)) map.moveLayer(id);
     }
     map.on("click", (event) => {
+      if (map.__skipClick) {
+        map.__skipClick = false;
+        return;
+      }
+      if (hitHere(event.point)) {
+        hooks.onHere?.();
+        return;
+      }
+      if (hooks.isPlacing?.()) {
+        hooks.onMapTap?.(event.lngLat);
+        return;
+      }
       const layers = ["selected-pin", "pins", "landmarks", "clusters"].filter((id) => map.getLayer(id));
       const hits = map.queryRenderedFeatures(event.point, { layers });
       if (!hits.length) {
@@ -387,7 +413,7 @@ export function createMap(container, hooks) {
       }
       hooks.onPlace?.(hit.properties.id);
     });
-    for (const id of ["pins", "landmarks", "clusters", "selected-pin"]) {
+    for (const id of ["pins", "landmarks", "clusters", "selected-pin", "me-dot", "me-halo"]) {
       map.on("mouseenter", id, () => { map.getCanvas().style.cursor = "pointer"; });
       map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; });
     }
@@ -439,14 +465,6 @@ export function createMap(container, hooks) {
     for (const [id, features] of Object.entries(buckets)) {
       map.getSource(`lab-${id}`).setData(collection(features));
     }
-    map.getSource("areas").setData({
-      type: "FeatureCollection",
-      features: data.areas.map((area) => ({
-        type: "Feature",
-        properties: { name: area.name },
-        geometry: { type: "Polygon", coordinates: [area.ring] },
-      })),
-    });
     refreshFilters();
   }
 
@@ -464,7 +482,6 @@ export function createMap(container, hooks) {
     const show = (ids, on) => {
       for (const id of ids) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
     };
-    show(["areas-fill", "areas-line"], flags.areas);
     show(["label-leonida", "label-region", "label-county-fade", "label-county"], flags.regions);
     show(["label-town"], flags.towns);
     show(["label-d11", "label-d12", "label-d13"], flags.districts);
@@ -478,12 +495,15 @@ export function createMap(container, hooks) {
     const text = dark ? "#f1f3f4" : "#202124";
     const halo = dark ? "#202124" : "#ffffff";
     const haloWidth = window.matchMedia("(prefers-contrast: more)").matches ? 2.3 : (dark ? 1.9 : 1.45);
-    const area = dark ? "#8AB4F8" : "#1A73E8";
     const cluster = dark ? "#8AB4F8" : "#1A73E8";
+    const hereColor = dark ? "#8AB4F8" : "#1A73E8";
     const clusterText = dark ? "#202124" : "#ffffff";
-    map.setPaintProperty("areas-fill", "fill-color", area);
-    map.setPaintProperty("areas-line", "line-color", area);
     map.setPaintProperty("clusters", "circle-color", cluster);
+    if (map.getLayer("me-dot")) {
+      map.setPaintProperty("me-dot", "circle-color", hereColor);
+      map.setPaintProperty("me-halo", "circle-color", hereColor);
+      map.setPaintProperty("me-dot", "circle-stroke-color", dark ? "#202124" : "#ffffff");
+    }
     map.setPaintProperty("cluster-count", "text-color", clusterText);
     map.setLayoutProperty("cluster-count", "text-size", 13 * scale);
     const textLayers = [
@@ -582,6 +602,42 @@ export function createMap(container, hooks) {
     });
   }
 
+  function hitHere(point) {
+    if (!ready || !here || !map.getLayer("me-dot")) return false;
+    const x = Array.isArray(point) ? point[0] : point.x;
+    const y = Array.isArray(point) ? point[1] : point.y;
+    const hits = map.queryRenderedFeatures([[x - 24, y - 24], [x + 24, y + 24]], { layers: ["me-dot", "me-halo"] });
+    return hits.length > 0;
+  }
+
+  function setHere(lngLat) {
+    afterLoad(() => {
+      here = lngLat;
+      const data = lngLat
+        ? collection([{
+          type: "Feature",
+          properties: { name: "My location" },
+          geometry: { type: "Point", coordinates: [lngLat.lng, lngLat.lat] },
+        }])
+        : EMPTY;
+      map.getSource("me").setData(data);
+    });
+  }
+
+  function centreOn(lng, lat) {
+    afterLoad(() => {
+      const zoom = clamp(Math.max(map.getZoom(), 14.8), map.getMinZoom(), 16.8);
+      const options = { center: [lng, lat], zoom, padding: chromePadding(24), essential: true };
+      if (reduced()) map.jumpTo(options);
+      else map.easeTo({ ...options, duration: 650 });
+    });
+  }
+
+  function getCenter() {
+    const center = map.getCenter();
+    return { lng: center.lng, lat: center.lat };
+  }
+
   return {
     map,
     setData(data) {
@@ -601,6 +657,9 @@ export function createMap(container, hooks) {
     clearSelect,
     flyTo,
     fitIsland,
+    setHere,
+    centreOn,
+    getCenter,
     zoomBy(delta) {
       const zoom = clamp(map.getZoom() + delta, map.getMinZoom(), map.getMaxZoom());
       if (reduced()) map.jumpTo({ zoom });
@@ -610,13 +669,21 @@ export function createMap(container, hooks) {
   };
 }
 
-function installGestures(map) {
+function installGestures(map, handlers) {
   const el = map.getCanvasContainer();
   el.style.touchAction = "none";
   let tap = null;
   let one = null;
   let drag = null;
   let duo = null;
+  let hold = null;
+  let meDrag = null;
+
+  const cancelHold = () => {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold = null;
+  };
 
   const point = (touch) => {
     const rect = el.getBoundingClientRect();
@@ -640,12 +707,39 @@ function installGestures(map) {
       };
       tap = null;
       one = null;
+      cancelHold();
+      if (meDrag) {
+        meDrag = false;
+        if (!map.dragPan.isEnabled()) map.dragPan.enable();
+      }
       return;
     }
     const touch = event.touches[0];
     one = { x: touch.clientX, y: touch.clientY, moved: false };
     const now = performance.now();
+    const at = point(touch);
+    if (handlers.hitHere?.(at)) {
+      cancelHold();
+      meDrag = true;
+      map.dragPan.disable();
+      map.armSkip?.();
+      return;
+    }
+    const start = point(touch);
+    hold = {
+      x: touch.clientX,
+      y: touch.clientY,
+      moved: false,
+      fired: false,
+      timer: setTimeout(() => {
+        if (!hold || hold.moved) return;
+        hold.fired = true;
+        map.armSkip?.();
+        handlers.onLongPress?.(map.unproject(start));
+      }, 560),
+    };
     if (tap && now - tap.t < 280 && Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) < 32) {
+      cancelHold();
       drag = {
         y: touch.clientY,
         zoom: map.getZoom(),
@@ -671,7 +765,16 @@ function installGestures(map) {
       return;
     }
     const touch = event.touches[0];
+    if (meDrag) {
+      event.preventDefault();
+      handlers.onHereMove?.(map.unproject(point(touch)));
+      return;
+    }
     if (one && Math.hypot(touch.clientX - one.x, touch.clientY - one.y) > 10) one.moved = true;
+    if (hold && Math.hypot(touch.clientX - hold.x, touch.clientY - hold.y) > 12) {
+      hold.moved = true;
+      cancelHold();
+    }
     if (!drag) return;
     const dy = drag.y - touch.clientY;
     if (Math.abs(dy) > 6) drag.moved = true;
@@ -686,6 +789,23 @@ function installGestures(map) {
   }, { passive: false });
 
   el.addEventListener("touchend", (event) => {
+    if (meDrag && event.touches.length === 0) {
+      const touch = event.changedTouches[0];
+      handlers.onHereMoveEnd?.(map.unproject(point(touch)));
+      meDrag = false;
+      if (!map.dragPan.isEnabled()) map.dragPan.enable();
+      map.armSkip?.();
+      one = null;
+      tap = null;
+      return;
+    }
+    if (hold?.fired) {
+      cancelHold();
+      tap = null;
+      one = null;
+      return;
+    }
+    cancelHold();
     if (event.touches.length === 0 && duo && !duo.moved && performance.now() - duo.t < 280) {
       const rect = el.getBoundingClientRect();
       const around = map.unproject([
@@ -726,6 +846,51 @@ function installGestures(map) {
     }
     if (event.touches.length === 0) one = null;
   }, { passive: true });
+
+  el.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "touch") return;
+    const at = point(event);
+    if (handlers.hitHere?.(at)) {
+      meDrag = true;
+      map.dragPan.disable();
+      map.armSkip?.();
+      el.setPointerCapture(event.pointerId);
+      return;
+    }
+    hold = {
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+      fired: false,
+      timer: setTimeout(() => {
+        if (!hold || hold.moved) return;
+        hold.fired = true;
+        map.armSkip?.();
+        handlers.onLongPress?.(map.unproject(point(event)));
+      }, 560),
+    };
+  });
+  el.addEventListener("pointermove", (event) => {
+    if (event.pointerType === "touch") return;
+    if (meDrag) {
+      handlers.onHereMove?.(map.unproject(point(event)));
+      return;
+    }
+    if (hold && Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 12) {
+      hold.moved = true;
+      cancelHold();
+    }
+  });
+  el.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "touch") return;
+    if (meDrag) {
+      handlers.onHereMoveEnd?.(map.unproject(point(event)));
+      meDrag = false;
+      if (!map.dragPan.isEnabled()) map.dragPan.enable();
+    }
+    if (hold?.fired) tap = null;
+    cancelHold();
+  });
 
   el.addEventListener("dblclick", (event) => {
     if (event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) return;
