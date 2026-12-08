@@ -237,7 +237,14 @@ export function createMap(container, hooks) {
           id: "tiles",
           type: "raster",
           source: "raster",
-          paint: { "raster-fade-duration": 160 },
+          paint: {
+            "raster-fade-duration": 160,
+            "raster-saturation": -0.32,
+            "raster-contrast": -0.04,
+            "raster-brightness-min": 0.06,
+            "raster-brightness-max": 0.98,
+            "raster-hue-rotate": 8,
+          },
         },
       ],
     },
@@ -299,6 +306,7 @@ export function createMap(container, hooks) {
       fitIsland(false);
       if (queued) applyData(queued);
       applyTheme();
+      map.addControl(new maplibregl.ScaleControl({ maxWidth: 90, unit: "metric" }), "bottom-left");
       hooks.onReady?.();
     } catch (error) {
       console.error(error);
@@ -309,10 +317,96 @@ export function createMap(container, hooks) {
   window.matchMedia("(prefers-contrast: more)").addEventListener("change", applyTheme);
   window.addEventListener("resize", applyTheme);
 
-  function ensurePin(id, color) {
-    const imageId = `pin-${id}`;
-    if (!map.hasImage(imageId)) map.addImage(imageId, pinImage(id, color || "#EA4335"), { pixelRatio: 2 });
+  const svgCache = new Map();
+
+  function loadSvg(name) {
+    if (svgCache.has(name)) return svgCache.get(name);
+    const pending = fetch(new URL(`../vendor/icons/${name}.svg`, import.meta.url))
+      .then((response) => response.text())
+      .then((text) => {
+        const white = text.replace(/<path\b/g, '<path fill="#ffffff"');
+        const blob = new Blob([white], { type: "image/svg+xml" });
+        const url = URL.createObjectURL(blob);
+        const image = new Image();
+        image.src = url;
+        return image.decode().then(() => image);
+      })
+      .catch(() => null);
+    svgCache.set(name, pending);
+    return pending;
   }
+
+  function roundBox(g, x, y, s, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + s, y, x + s, y + s, r);
+    g.arcTo(x + s, y + s, x, y + s, r);
+    g.arcTo(x, y + s, x, y, r);
+    g.arcTo(x, y, x + s, y, r);
+    g.closePath();
+  }
+
+  function rasterize(glyph, color, shape) {
+    const ratio = 2;
+    const w = shape === "drop" ? 40 : 28;
+    const h = shape === "drop" ? 52 : 28;
+    const canvas = document.createElement("canvas");
+    canvas.width = w * ratio;
+    canvas.height = h * ratio;
+    const g = canvas.getContext("2d");
+    g.scale(ratio, ratio);
+    g.fillStyle = "rgba(60,64,67,0.28)";
+    g.beginPath();
+    g.ellipse(w / 2, h - 2.5, 5, 1.8, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = color;
+    g.strokeStyle = "#ffffff";
+    g.lineWidth = 1.6;
+    let gx = w / 2;
+    let gy = h / 2;
+    if (shape === "drop") {
+      const cx = 20;
+      const cy = 14;
+      const radius = 11;
+      g.beginPath();
+      g.arc(cx, cy, radius, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      g.beginPath();
+      g.moveTo(cx - radius * 0.55, cy + radius * 0.45);
+      g.lineTo(cx + radius * 0.55, cy + radius * 0.45);
+      g.lineTo(cx, cy + radius * 2.5);
+      g.closePath();
+      g.fill();
+      gx = cx;
+      gy = cy;
+    } else if (shape === "circle") {
+      g.beginPath();
+      g.arc(14, 14, 11, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    } else {
+      roundBox(g, 2, 2, 24, 4);
+      g.fill();
+      g.stroke();
+    }
+    if (glyph) {
+      const size = 14;
+      g.drawImage(glyph, gx - size / 2, gy - size / 2, size, size);
+    }
+    return g.getImageData(0, 0, canvas.width, canvas.height);
+  }
+
+  async function buildMarker(icon, color) {
+    const glyph = await loadSvg(icon);
+    await new Promise((resolve) => afterLoad(resolve));
+    for (const shape of ["badge", "circle", "drop"]) {
+      const id = markerName(shape, icon, color);
+      if (!map.hasImage(id)) map.addImage(id, rasterize(glyph, color, shape), { pixelRatio: 2 });
+    }
+  }
+
+  function ensurePin() {}
 
   function addSources() {
     map.addSource("me", { type: "geojson", data: EMPTY });
@@ -327,25 +421,18 @@ export function createMap(container, hooks) {
     return paint;
   }
 
-  function labelField(secondary) {
-    return ["format",
-      ["get", "name"], { "font-scale": 1 },
-      "\n", {},
-      ["get", "category"], { "font-scale": 0.82, "text-color": secondary },
-    ];
-  }
-
   function addLayers() {
     map.addLayer({
       id: "pins",
       type: "symbol",
       source: "pins",
+      filter: ["!=", ["get", "shape"], "drop"],
       layout: {
-        "icon-image": ["concat", "pin-", ["get", "chip"]],
-        "icon-anchor": "bottom",
-        "icon-size": ["interpolate", ["linear"], ["zoom"], 7.5, 0.62, 11, 0.78, 15, 1],
+        "icon-image": ["get", "marker"],
+        "icon-anchor": "center",
+        "icon-size": 1,
         "icon-overlap": "never",
-        "icon-padding": -11,
+        "icon-padding": [-8, -8, -8, -8],
         "symbol-sort-key": ["get", "priority"],
         "symbol-z-order": "auto",
       },
@@ -356,23 +443,37 @@ export function createMap(container, hooks) {
       type: "symbol",
       source: "pins",
       layout: {
-        "text-field": labelField("#5f6368"),
+        "text-field": ["get", "name"],
         "text-font": ["Open Sans Bold"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 8, 11, 13, 12.5, 16, 13.5],
+        "text-size": 13.5,
         "text-anchor": "left",
-        "text-offset": [0.85, -1.15],
+        "text-offset": [0.8, 0],
         "text-justify": "left",
         "text-max-width": 9,
         "text-overlap": "never",
         "text-padding": 1,
-        "text-optional": false,
+        "text-optional": true,
         "symbol-sort-key": ["get", "priority"],
       },
       paint: {
-        "text-color": "#202124",
+        "text-color": ["to-color", ["get", "color"]],
         "text-halo-color": "#ffffff",
         "text-halo-width": 1.5,
       },
+    });
+    map.addLayer({
+      id: "pins-drop",
+      type: "symbol",
+      source: "pins",
+      filter: ["==", ["get", "shape"], "drop"],
+      layout: {
+        "icon-image": ["get", "marker"],
+        "icon-anchor": "bottom",
+        "icon-size": 1,
+        "icon-overlap": "always",
+        "symbol-sort-key": ["get", "priority"],
+      },
+      paint: {},
     });
     const labelSpecs = [
       ["leonida", 22, "Open Sans Bold", [[7.6, 0], [8.15, 1], [8.85, 1], [9.5, 0]], true],
@@ -412,14 +513,14 @@ export function createMap(container, hooks) {
       type: "symbol",
       source: "selected",
       layout: {
-        "icon-image": ["concat", "pin-", ["get", "chip"]],
+        "icon-image": ["get", "marker"],
         "icon-anchor": "bottom",
-        "icon-size": 1.18,
+        "icon-size": 1.05,
         "icon-overlap": "always",
         "icon-ignore-placement": true,
-        "text-field": labelField("#5f6368"),
+        "text-field": ["get", "name"],
         "text-font": ["Open Sans Bold"],
-        "text-size": 13,
+        "text-size": 14,
         "text-anchor": "left",
         "text-offset": [0.9, -1.2],
         "text-justify": "left",
@@ -473,7 +574,7 @@ export function createMap(container, hooks) {
         hooks.onMapTap?.(event.lngLat);
         return;
       }
-      const layers = ["selected-pin", "pins"].filter((id) => map.getLayer(id));
+      const layers = ["selected-pin", "pins-drop", "pins"].filter((id) => map.getLayer(id));
       const hits = map.queryRenderedFeatures(event.point, { layers });
       if (!hits.length) {
         hooks.onBackground?.();
@@ -481,14 +582,33 @@ export function createMap(container, hooks) {
       }
       hooks.onPlace?.(hits[0].properties.id);
     });
-    for (const id of ["pins", "selected-pin", "me-dot", "me-halo"]) {
+    for (const id of ["pins", "pins-drop", "selected-pin", "me-dot", "me-halo"]) {
       map.on("mouseenter", id, () => { map.getCanvas().style.cursor = "pointer"; });
       map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; });
     }
     syncVisibility();
   }
 
+  let tax = {};
+
+  function metaFor(place) {
+    return tax[place.categoryKey] || { icon: "location_on", color: "#EA4335", sub: "places-poi" };
+  }
+
+  function markerShape(meta, place) {
+    if (place.shape === "drop") return "drop";
+    if (meta.icon === "park" || meta.sub === "collectibles-waink") return "circle";
+    return "badge";
+  }
+
+  function markerName(shape, icon, color) {
+    return `mk-${shape}-${icon}-${String(color).replace("#", "")}`;
+  }
+
   function feature(place) {
+    const meta = metaFor(place);
+    const shape = markerShape(meta, place);
+    const color = meta.color || "#EA4335";
     return {
       type: "Feature",
       id: place.id,
@@ -496,9 +616,14 @@ export function createMap(container, hooks) {
         id: place.id,
         name: place.name,
         category: place.category,
+        categoryKey: place.categoryKey,
         chip: place.chip,
         area: place.area,
-        priority: Number.isFinite(place.priority) ? place.priority : (PRIORITY[place.chip] ?? 20),
+        icon: meta.icon,
+        color,
+        shape,
+        marker: markerName(shape, meta.icon, color),
+        priority: Number.isFinite(place.priority) ? place.priority : (PRIORITY[place.chip] ?? 8),
       },
       geometry: { type: "Point", coordinates: [place.lng, place.lat] },
     };
@@ -510,9 +635,8 @@ export function createMap(container, hooks) {
 
   function applyData(data) {
     queued = data;
-    chips = new Map(data.chips.map((chip) => [chip.id, chip]));
-    for (const chip of data.chips) ensurePin(chip.id, chip.pin);
-    master = data.places.map(feature);
+    chips = new Map((data.chips || []).map((chip) => [chip.id, chip]));
+    master = data.places.map((place) => feature(place));
     const buckets = {
       leonida: [], region: [], "county-fade": [], county: [], town: [], d11: [], d12: [], d13: [],
     };
@@ -539,9 +663,14 @@ export function createMap(container, hooks) {
 
   let focus = null;
 
+  let allowed = null;
+
   function refreshFilters() {
     if (!ready) return;
-    const places = focus || master.filter((item) => enabled.has(item.properties.chip));
+    let places = master;
+    if (focus) places = focus;
+    else if (allowed) places = master.filter((item) => allowed.has(item.properties.categoryKey));
+    else places = master.filter((item) => enabled.has(item.properties.chip));
     map.getSource("pins").setData(collection(places));
   }
 
@@ -564,17 +693,14 @@ export function createMap(container, hooks) {
     const halo = dark ? "#202124" : "#ffffff";
     const haloWidth = window.matchMedia("(prefers-contrast: more)").matches ? 2.3 : (dark ? 1.9 : 1.45);
     const hereColor = dark ? "#8AB4F8" : "#1A73E8";
-    const secondary = dark ? "#bdc1c6" : "#5f6368";
     if (map.getLayer("me-dot")) {
       map.setPaintProperty("me-dot", "circle-color", hereColor);
       map.setPaintProperty("me-halo", "circle-color", hereColor);
       map.setPaintProperty("me-dot", "circle-stroke-color", dark ? "#202124" : "#ffffff");
     }
-    if (map.getLayer("pin-labels")) map.setLayoutProperty("pin-labels", "text-field", labelField(secondary));
-    if (map.getLayer("selected-pin")) map.setLayoutProperty("selected-pin", "text-field", labelField(secondary));
     const textLayers = [
-      ["pin-labels", 12.5],
-      ["selected-pin", 13],
+      ["pin-labels", 13.5],
+      ["selected-pin", 14],
       ["label-leonida", 22],
       ["label-region", 18],
       ["label-county-fade", 15],
@@ -586,10 +712,11 @@ export function createMap(container, hooks) {
     ];
     for (const [id, size] of textLayers) {
       if (!map.getLayer(id)) continue;
-      map.setPaintProperty(id, "text-color", text);
-      map.setPaintProperty(id, "text-halo-color", halo);
-      map.setPaintProperty(id, "text-halo-width", id.startsWith("label-") ? haloWidth : Math.max(1.2, haloWidth - 0.15));
-      if (id !== "pin-labels") map.setLayoutProperty(id, "text-size", size * scale);
+      const pinText = id === "pin-labels" || id === "selected-pin";
+      map.setPaintProperty(id, "text-color", pinText ? ["to-color", ["get", "color"]] : text);
+      map.setPaintProperty(id, "text-halo-color", pinText ? (dark ? "#202124" : "#ffffff") : halo);
+      map.setPaintProperty(id, "text-halo-width", pinText ? (dark ? 1.7 : 1.45) : haloWidth);
+      map.setLayoutProperty(id, "text-size", size * scale);
     }
   }
 
@@ -654,8 +781,9 @@ export function createMap(container, hooks) {
         map.getSource("selected").setData(EMPTY);
         return;
       }
-      ensurePin(place.chip, chips.get(place.chip)?.pin);
-      map.getSource("selected").setData(collection([feature(place)]));
+      map.getSource("selected").setData(collection([feature({ ...place, shape: "drop" })]));
+      if (map.getLayer("pins")) map.setFilter("pins", ["all", ["!=", ["get", "shape"], "drop"], ["!=", ["get", "id"], place.id]]);
+      if (map.getLayer("pins-drop")) map.setFilter("pins-drop", ["all", ["==", ["get", "shape"], "drop"], ["!=", ["get", "id"], place.id]]);
       if (map.getLayer("pin-labels")) map.setFilter("pin-labels", ["!=", ["get", "id"], place.id]);
     });
   }
@@ -663,6 +791,8 @@ export function createMap(container, hooks) {
   function clearSelect() {
     afterLoad(() => {
       map.getSource("selected").setData(EMPTY);
+      if (map.getLayer("pins")) map.setFilter("pins", ["!=", ["get", "shape"], "drop"]);
+      if (map.getLayer("pins-drop")) map.setFilter("pins-drop", ["==", ["get", "shape"], "drop"]);
       if (map.getLayer("pin-labels")) map.setFilter("pin-labels", null);
     });
   }
@@ -714,9 +844,21 @@ export function createMap(container, hooks) {
       ids.forEach((id) => enabled.add(id));
       if (!focus) refreshFilters();
     },
-    setFocus(places) {
-      focus = places ? places.map((place) => feature(place)) : null;
+    setFocus(places, drop) {
+      focus = places ? places.map((place) => feature(drop ? { ...place, shape: "drop" } : place)) : null;
       refreshFilters();
+    },
+    setAllowed(keys) {
+      allowed = keys ? new Set(keys) : null;
+      if (!focus) refreshFilters();
+    },
+    prepare(byKey) {
+      tax = byKey || {};
+      const pairs = new Map();
+      Object.values(tax).forEach((meta) => {
+        if (meta && meta.icon && meta.color) pairs.set(`${meta.icon}|${meta.color}`, meta);
+      });
+      return Promise.all([...pairs.values()].map((meta) => buildMarker(meta.icon, meta.color)));
     },
     getBounds() {
       const bounds = map.getBounds();

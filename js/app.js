@@ -15,6 +15,9 @@ const state = {
   here: null,
   placing: false,
   activeSuggest: -1,
+  taxonomy: null,
+  allowed: new Set(),
+  activeChip: null,
 };
 
 const suggestEl = document.getElementById("suggest");
@@ -81,7 +84,7 @@ function markReady() {
 const mapApi = createMap(document.getElementById("map"), {
   onPlace: (id) => openPlace(state.byId.get(id)),
   onBackground: () => {
-    closeSuggest();
+    dismissSuggest();
     closeLayers();
     closeLoc();
     sheet.collapse();
@@ -119,6 +122,7 @@ const sheet = createSheet({
       toast("Saved");
     }
     localStorage.setItem(SAVE_KEY, JSON.stringify([...state.saved]));
+    renderYou();
   },
   onShare: sharePlace,
   onGoTo: (place, bottom) => mapApi.flyTo(place.lng, place.lat, bottom),
@@ -170,22 +174,36 @@ async function sharePlace(place) {
 }
 
 function renderChips() {
-  chipsEl.innerHTML = state.chips.map((chip) => `
-    <button type="button" class="chip${state.enabled.has(chip.id) ? " is-on" : ""}" data-chip="${chip.id}" aria-pressed="${state.enabled.has(chip.id)}">
-      <span class="dot" style="background:${chip.pin}"></span>${escapeHtml(chip.label)}
+  const highlights = state.taxonomy?.highlights || [];
+  chipsEl.innerHTML = highlights.map((chip) => `
+    <button type="button" class="chip${state.activeChip === chip.id ? " is-on" : ""}" data-chip="${chip.id}" aria-pressed="${state.activeChip === chip.id}">
+      <span class="chip-ico" style="--ico:url('../vendor/icons/${chip.icon}.svg')"></span>
+      <span>${escapeHtml(chip.label)}</span>
+      ${state.activeChip === chip.id ? '<span class="chip-x" aria-hidden="true">×</span>' : ""}
     </button>`).join("");
 }
 
 function toggleChip(id) {
-  const turningOn = !state.enabled.has(id);
-  if (turningOn) state.enabled.add(id);
-  else state.enabled.delete(id);
-  persist();
+  const chip = state.taxonomy?.highlights.find((item) => item.id === id);
+  if (!chip) return;
+  if (state.activeChip === id) {
+    state.activeChip = null;
+    state.focusKind = "";
+    mapApi.setFocus(null);
+    hideList();
+    document.getElementById("area-pill").hidden = true;
+  } else {
+    state.activeChip = id;
+    const keys = new Set(chip.keys);
+    const places = state.places.filter((place) => keys.has(place.categoryKey));
+    const ranked = rankPlaces(places);
+    showPins(ranked);
+    armSearch(id);
+    state.suggestKind = id;
+    state.activeSuggest = -1;
+    renderSuggest(ranked.slice(0, 8), "", chip.label);
+  }
   renderChips();
-  renderLayers();
-  mapApi.setEnabled(state.enabled);
-  if (turningOn) showNearest(state.chips.find((chip) => chip.id === id));
-  else if (state.suggestKind === id) closeSuggest();
 }
 
 chipsEl.addEventListener("click", (event) => {
@@ -207,13 +225,7 @@ function renderLayers() {
       <span class="switch-copy">${escapeHtml(label)}<small>${escapeHtml(note)}</small></span>
       ${switches(state.labels[key])}
     </button>`).join("");
-  const cats = state.chips.map((chip) => `
-    <button type="button" class="switch-row" data-chip="${chip.id}" aria-pressed="${state.enabled.has(chip.id)}">
-      <span class="dot" style="background:${chip.pin}"></span>
-      <span class="switch-copy">${escapeHtml(chip.label)}<small>${chip.count.toLocaleString("en-GB")} places</small></span>
-      ${switches(state.enabled.has(chip.id))}
-    </button>`).join("");
-  layersBody.innerHTML = `<h3>Map details</h3>${labels}<h3>Categories</h3>${cats}<button type="button" class="reset" id="reset-layers">Reset layers</button>`;
+  layersBody.innerHTML = `<h3>Map details</h3>${labels}<button type="button" class="reset" id="reset-layers">Reset layers</button>`;
 }
 
 layersBody.addEventListener("click", (event) => {
@@ -225,8 +237,6 @@ layersBody.addEventListener("click", (event) => {
     persist();
     mapApi.setFlags(state.labels);
     renderLayers();
-  } else if (chip) {
-    toggleChip(chip.dataset.chip);
   } else if (event.target.closest("#reset-layers")) {
     state.labels = { regions: true, towns: true, districts: true, pinLabels: true };
     state.enabled = new Set(state.chips.filter((item) => item.defaultOn).map((item) => item.id));
@@ -344,8 +354,8 @@ function rankPlaces(places) {
     .sort((a, b) => a.metres - b.metres || a.place.name.localeCompare(b.place.name, "en-GB"));
 }
 
-function showPins(places) {
-  mapApi.setFocus(places.map(({ place, metres }) => ({ ...place, priority: metres })));
+function showPins(places, drop) {
+  mapApi.setFocus(places.map(({ place, metres }) => ({ ...place, priority: metres })), drop);
 }
 
 function shiftedView(previous, next) {
@@ -385,7 +395,9 @@ function suggestions(query, bounds = mapApi.getBounds()) {
   }));
   ranked.sort((a, b) => a.metres - b.metres || a.score - b.score);
   const pinPool = (visible.length ? visible : matches).map((item) => item.place);
-  showPins(rankPlaces(pinPool));
+  state.activeChip = null;
+  renderChips();
+  showPins(rankPlaces(pinPool), true);
   armSearch("search");
   return ranked.slice(0, 8);
 }
@@ -411,8 +423,19 @@ function closeSuggest() {
   hideList();
   state.suggestKind = "";
   state.focusKind = "";
+  state.activeChip = null;
   document.getElementById("area-pill").hidden = true;
   mapApi.setFocus(null);
+  renderChips();
+}
+
+function dismissSuggest() {
+  if (state.activeChip) {
+    hideList();
+    document.getElementById("area-pill").hidden = true;
+    return;
+  }
+  closeSuggest();
 }
 
 function renderSuggest(items, query, heading) {
@@ -492,12 +515,27 @@ input.addEventListener("keydown", (event) => {
     input.setAttribute("aria-activedescendant", options[state.activeSuggest].id);
     options[state.activeSuggest].scrollIntoView({ block: "nearest" });
   } else if (event.key === "Escape") {
-    closeSuggest();
+    dismissSuggest();
   }
 });
 
-document.getElementById("zoom-in").addEventListener("click", () => mapApi.zoomBy(1));
-document.getElementById("zoom-out").addEventListener("click", () => mapApi.zoomBy(-1));
+document.getElementById("compass-btn").addEventListener("click", () => mapApi.map.easeTo({ bearing: 0, duration: 300 }));
+document.getElementById("loc-go").addEventListener("click", () => document.getElementById("centre-btn").click());
+document.getElementById("mic").addEventListener("click", () => {
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) {
+    toast("Voice search isn’t available in this browser.");
+    input.focus();
+    return;
+  }
+  const recognition = new Speech();
+  recognition.lang = "en-GB";
+  recognition.onresult = (event) => {
+    input.value = event.results[0][0].transcript;
+    input.dispatchEvent(new Event("input"));
+  };
+  recognition.start();
+});
 document.getElementById("centre-btn").addEventListener("click", () => {
   closeLayers();
   if (state.placing) {
@@ -517,7 +555,7 @@ document.getElementById("loc-centre").addEventListener("click", () => {
 document.getElementById("loc-clear").addEventListener("click", () => clearHere());
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    if (!suggestEl.hidden) closeSuggest();
+    if (!suggestEl.hidden) dismissSuggest();
     else if (!layersEl.hidden) closeLayers();
     else if (state.placing) setPlacing(false);
     else if (!locSheet.hidden) closeLoc();
@@ -617,19 +655,108 @@ function restoreLayers(chips) {
   }
 }
 
+const FILTER_KEY = "leonida-map-keys-v1";
+
+function defaultKeys(tax) {
+  const keys = new Set();
+  tax.highlights.forEach((chip) => chip.keys.forEach((key) => keys.add(key)));
+  Object.entries(tax.byKey).forEach(([key, meta]) => {
+    if (meta.sub === "places-food" || meta.sub === "places-shops") keys.add(key);
+  });
+  return keys;
+}
+
+function applyAllowed() {
+  localStorage.setItem(FILTER_KEY, JSON.stringify([...state.allowed]));
+  if (!state.activeChip && state.focusKind !== "search") mapApi.setAllowed([...state.allowed]);
+}
+
+function renderFilters() {
+  const root = document.getElementById("filters-body");
+  if (!state.taxonomy) return;
+  root.innerHTML = `<div class="filter-actions"><button type="button" id="show-all">Show all</button><button type="button" id="hide-all">Hide all</button></div>${
+    state.taxonomy.groups.map((group) => `<details class="filter-group"><summary>${escapeHtml(group.label)} <small>${group.count.toLocaleString("en-GB")}</small></summary>${
+      group.subs.map((sub) => `<details class="filter-sub"><summary><span class="chip-ico" style="--ico:url('../vendor/icons/${sub.icon}.svg')"></span>${escapeHtml(sub.label)} <small>${sub.count.toLocaleString("en-GB")}</small></summary>${
+        sub.categories.map((cat) => `<label class="check-row"><input type="checkbox" data-key="${cat.key}" ${state.allowed.has(cat.key) ? "checked" : ""}><span>${escapeHtml(cat.name)}</span><small>${cat.count.toLocaleString("en-GB")}</small></label>`).join("")
+      }</details>`).join("")
+    }</details>`).join("")
+  }`;
+}
+
+function renderYou() {
+  const root = document.getElementById("you-list");
+  const items = [...state.saved].map((id) => state.byId.get(id)).filter(Boolean);
+  root.innerHTML = items.length
+    ? items.map((place) => `<div class="you-row"><button type="button" data-open="${escapeHtml(place.id)}"><strong>${escapeHtml(place.name)}</strong><span>${escapeHtml(place.category)}${place.area ? ` · ${escapeHtml(place.area)}` : ""}</span></button><button type="button" data-remove="${escapeHtml(place.id)}">Remove</button></div>`).join("")
+    : `<p class="empty">No saved places yet. Open a place and tap Save.</p>`;
+}
+
+function showTab(name) {
+  document.body.dataset.tab = name;
+  document.querySelectorAll(".navbtn").forEach((button) => {
+    const on = button.dataset.tab === name;
+    button.classList.toggle("is-on", on);
+    if (on) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  document.getElementById("panel-you").hidden = name !== "you";
+  document.getElementById("panel-filters").hidden = name !== "filters";
+  if (name === "you") renderYou();
+  if (name !== "explore" && sheet.mode() !== "closed") sheet.close();
+}
+
+document.querySelector(".tabbar").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-tab]");
+  if (button) showTab(button.dataset.tab);
+});
+document.getElementById("you-list").addEventListener("click", (event) => {
+  const open = event.target.closest("[data-open]");
+  const remove = event.target.closest("[data-remove]");
+  if (open) {
+    showTab("explore");
+    openPlace(state.byId.get(open.dataset.open));
+  } else if (remove) {
+    state.saved.delete(remove.dataset.remove);
+    localStorage.setItem(SAVE_KEY, JSON.stringify([...state.saved]));
+    renderYou();
+  }
+});
+document.getElementById("filters-body").addEventListener("click", (event) => {
+  if (event.target.id === "show-all" || event.target.id === "hide-all") {
+    state.allowed = event.target.id === "show-all" ? new Set(Object.keys(state.taxonomy.byKey)) : new Set();
+    applyAllowed();
+    renderFilters();
+    return;
+  }
+});
+document.getElementById("filters-body").addEventListener("change", (event) => {
+  const key = event.target.dataset.key;
+  if (!key) return;
+  if (event.target.checked) state.allowed.add(key);
+  else state.allowed.delete(key);
+  applyAllowed();
+});
+
 async function load() {
   try {
-    const [placesDoc, labelsDoc] = await Promise.all([
+    const [placesDoc, labelsDoc, taxonomy] = await Promise.all([
       fetch("data/places.json").then((response) => response.json()),
       fetch("data/labels.json").then((response) => response.json()),
+      fetch("data/taxonomy.json").then((response) => response.json()),
     ]);
+    state.taxonomy = taxonomy;
     state.places = expand(placesDoc);
     state.byId = new Map(state.places.map((place) => [place.id, place]));
     restoreLayers(placesDoc.chips);
+    const storedKeys = readJson(FILTER_KEY, null);
+    state.allowed = new Set(Array.isArray(storedKeys) ? storedKeys : [...defaultKeys(taxonomy)]);
     renderChips();
     renderLayers();
+    renderFilters();
+    renderYou();
+    await mapApi.prepare(taxonomy.byKey);
     mapApi.setFlags(state.labels);
-    mapApi.setEnabled(state.enabled);
+    mapApi.setAllowed([...state.allowed]);
     mapApi.setData({
       chips: state.chips,
       places: state.places,

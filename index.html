@@ -30,6 +30,9 @@
       </svg>
       <label class="sr-only" for="q">Search places</label>
       <input id="q" type="search" placeholder="Search places" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest" aria-activedescendant="">
+      <button type="button" class="mic" id="mic" aria-label="Voice search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
       <button type="button" class="clear" id="clear" hidden aria-label="Clear search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>
       </button>
@@ -47,18 +50,15 @@
         <path d="M4 16 12 20.5 20 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"></path>
       </svg>
     </button>
+    <button type="button" class="fab" id="compass-btn" aria-label="Point north">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 6 21l6-3 6 3L12 3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+    </button>
     <div class="fab-spacer"></div>
-    <button type="button" class="fab" id="centre-btn" aria-label="My location" aria-pressed="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"></circle>
-        <path d="M12 2.8v3.2M12 18v3.2M2.8 12h3.2M18 12h3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>
-      </svg>
+    <button type="button" class="sq" id="centre-btn" aria-label="My location" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v3.2M12 18v3.2M2.8 12h3.2M18 12h3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
     </button>
-    <button type="button" class="fab" id="zoom-in" aria-label="Zoom in">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>
-    </button>
-    <button type="button" class="fab" id="zoom-out" aria-label="Zoom out">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>
+    <button type="button" class="sq sq-go" id="loc-go" aria-label="Centre on my location">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 5 21l7-3 7 3L12 2Z" fill="currentColor"/></svg>
     </button>
   </div>
 
@@ -135,6 +135,28 @@
     </div>
   </section>
 
+  <section class="panel" id="panel-you" hidden>
+    <header class="panel-head"><h1>Saved places</h1></header>
+    <div id="you-list" class="panel-body"></div>
+  </section>
+  <section class="panel" id="panel-filters" hidden>
+    <header class="panel-head"><h1>Filters</h1></header>
+    <div id="filters-body" class="panel-body"></div>
+  </section>
+  <nav class="tabbar" aria-label="Primary">
+    <button type="button" class="navbtn is-on" data-tab="explore" aria-current="page">
+      <span class="nav-pill"><span class="nav-ico" style="--ico:url('../vendor/icons/explore.svg')"></span></span>
+      <span>Explore</span>
+    </button>
+    <button type="button" class="navbtn" data-tab="you">
+      <span class="nav-pill"><span class="nav-ico" style="--ico:url('../vendor/icons/bookmark.svg')"></span></span>
+      <span>You</span>
+    </button>
+    <button type="button" class="navbtn" data-tab="filters">
+      <span class="nav-pill"><span class="nav-ico" style="--ico:url('../vendor/icons/tune.svg')"></span></span>
+      <span>Filters</span>
+    </button>
+  </nav>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="vendor/maplibre-gl.js"></script>
   <script type="module" src="js/app.js"></script>
