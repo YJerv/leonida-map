@@ -13,6 +13,7 @@ import sys
 import cv2
 import numpy as np
 from shapely.geometry import LineString, Polygon, box, mapping, shape
+from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
@@ -45,9 +46,10 @@ def classify(img):
     val = hsv[:, :, 2].astype(np.int16)
     water = (hue > 85) & (hue < 115) & (sat > 80) & (val > 70)
     green = (hue > 45) & (hue < 95) & (sat > 30) & ~water
-    rail = (hue < 45) & (sat > 28) & (sat < 100) & (val > 170) & ~water
-    road = (sat < 30) & (val > 200) & ~rail & ~water
-    building = (hue > 90) & (hue < 130) & (sat > 6) & (sat < 48) & (val > 132) & (val < 198) & ~road & ~rail & ~water & ~green
+    rail = (hue < 40) & (sat > 32) & (sat < 110) & (val > 175) & ~water
+    # Pale carriageways, including the narrower alleys. Dark blocks stay buildings.
+    road = (sat < 36) & (val > 186) & ~rail & ~water & ~green
+    building = (hue > 85) & (hue < 135) & (sat > 4) & (sat < 72) & (val > 110) & (val < 196) & ~road & ~rail & ~water & ~green
     return road, building, rail, green, water
 
 
@@ -271,6 +273,15 @@ def dump_polys(geoms, name, kind):
                 ring = clean_ring(hole.coords)
                 if ring is not None:
                     holes.append(ring)
+            poly = orient(Polygon(shell, holes), sign=1.0)
+            shell = clean_ring(poly.exterior.coords)
+            if shell is None:
+                continue
+            holes = []
+            for hole in poly.interiors:
+                ring = clean_ring(hole.coords)
+                if ring is not None:
+                    holes.append(ring)
             features.append({
                 "type": "Feature",
                 "properties": {"kind": kind},
@@ -294,13 +305,13 @@ def dump_lines(lines, name, kind):
     print(name, len(features), os.path.getsize(path), flush=True)
 
 
-def main():
+def main(roads_only=False):
     rows = 4
     road_parts = []
     building_parts = []
     rail_lines = []
     rail_ticks = []
-    tol = DEG * 1.3
+    tol = DEG * 0.9
     for row0 in range(0, TILES_Y, rows):
         row1 = min(TILES_Y, row0 + rows)
         src0 = max(0, row0 - 1)
@@ -316,11 +327,13 @@ def main():
                 if image is not None:
                     mosaic[py:py + 256, tx * 256:(tx + 1) * 256] = image
         road, building, rail, _green, _water = classify(mosaic)
-        road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        road = components(road, 70)
-        building = cv2.morphologyEx(building.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        building = cv2.morphologyEx(building, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        building = components(building, 80, 60000)
+        road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8))
+        road = components(road, 10)
+        if not roads_only:
+            building = cv2.morphologyEx(building.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8))
+            building = components(building, 28)
+        else:
+            building = np.zeros_like(road)
         own0 = (row0 - src0) * 256
         own1 = (row1 - src0) * 256
         gy0 = src0 * 256
@@ -328,29 +341,23 @@ def main():
         bldg_owned = np.zeros_like(building)
         road_owned[own0:own1] = road[own0:own1]
         bldg_owned[own0:own1] = building[own0:own1]
-        road_geoms = mask_polygons(road_owned, 0, gy0, 80)
-        bldg_geoms = mask_polygons(bldg_owned, 0, gy0, 80)
+        road_geoms = mask_polygons(road_owned, 0, gy0, 10)
+        bldg_geoms = mask_polygons(bldg_owned, 0, gy0, 28)
         if road_geoms:
             road_parts.append(unary_union(road_geoms).simplify(tol, preserve_topology=True))
         if bldg_geoms:
             building_parts.append(unary_union(bldg_geoms).simplify(tol, preserve_topology=True))
-        skel = skeleton(rail.astype(np.uint8))
-        lines, ticks = rail_features(skel, 0, gy0, own0, own1)
-        rail_lines.extend(lines)
-        rail_ticks.extend(ticks)
-        print("strip", row0, "roads", len(road_geoms), "buildings", len(bldg_geoms), "rail", len(lines), flush=True)
-        del mosaic, road, building, rail, skel
+        print("strip", row0, "roads", len(road_geoms), "buildings", len(bldg_geoms), flush=True)
+        del mosaic, road, building, rail
     print("union", len(road_parts), len(building_parts), flush=True)
-    roads = unary_union(road_parts).simplify(tol, preserve_topology=True) if road_parts else Polygon()
+    # Keep each strip's roads. A single union of the whole island collapses
+    # the carriageway network and drops streets.
     buildings = unary_union(building_parts).simplify(tol, preserve_topology=True) if building_parts else Polygon()
-    if not roads.is_valid:
-        roads = make_valid(roads)
     if not buildings.is_valid:
         buildings = make_valid(buildings)
-    dump_polys([roads], "roads-surface.json", "road")
-    dump_polys([buildings], "buildings.json", "building")
-    dump_lines(rail_lines, "rail.json", "rail")
-    dump_lines(rail_ticks, "rail-ticks.json", "tick")
+    dump_polys(road_parts, "roads-surface.json", "road")
+    if not roads_only:
+        dump_polys([buildings], "buildings.json", "building")
     print("done", flush=True)
 
 
@@ -506,5 +513,7 @@ def trace_rail():
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--rail-only":
         trace_rail()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--roads-only":
+        main(roads_only=True)
     else:
         main()

@@ -1,8 +1,8 @@
 {
   "waterIou": 0.9868,
   "waterNote": "Coast, water and parks are traced. GTAVIMap does not publish those polygons.",
-  "roads": "GTAVIMap road graph and shapes, retrieved 2026-12-08, for far and mid zoom. Motorways are the long tan grade-separated corridors and the Keys causeway, not the Vice City rail yard. From about zoom 14.3 the other streets are the pale carriageway traced from the zoom-16 day tiles (roads-surface.json), white with a #D0D4D9 outline. The graph and the polygons cross-fade over about one zoom level.",
-  "rail": "Tan paint next to buildings, traced to a grey centre line with ties. Fragments shorter than about 150 m are dropped. The Keys causeway is the same tan paint beside grass and is a motorway.",
-  "buildings": "Traced from the dark blue-grey blocks. Fill #DADDE2, outline #C3C8CF, from about zoom 13.4 (500 m). GTAVIMap does not publish building polygons.",
+  "roads": "GTAVIMap road graph and shapes, retrieved 2026-12-08, for far and mid zoom. Motorways are the long tan corridors and the Keys causeway, bridged where the ends line up, and hidden once the carriageway polygons take over. From about zoom 14 the streets are the pale paint traced from the zoom-16 tiles, white with a #D0D4D9 edge. A graph line is drawn at its measured width only where no polygon covers it.",
+  "rail": "Tan paint beside buildings, reduced to one grey line per corridor with ties. The Keys causeway is a motorway.",
+  "buildings": "Traced from the dark blue-grey blocks. Fill #D5D9DF, outline #BDC3CB, from about zoom 13.4. Ground is #EEF0F2. GTAVIMap does not publish building polygons.",
   "streetCoverage": "Vice City streets are in the road graph and, up close, in the traced carriageway polygons."
 }
