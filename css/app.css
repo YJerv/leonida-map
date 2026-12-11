@@ -554,6 +554,44 @@ body[data-sheet="full"] .fab-col { opacity: 0; pointer-events: none; }
 }
 .loc-sheet .sheet-handle { height: 1.75rem; }
 
+.codex-legend {
+  position: absolute;
+  z-index: 5;
+  left: 8px;
+  top: calc(var(--sat) + 118px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #202124;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  box-shadow: var(--shadow);
+}
+.codex-legend button {
+  border: 0;
+  border-radius: 8px;
+  background: #1a73e8;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  padding: 6px 8px;
+}
+.codex-legend button[aria-pressed="false"] { background: #5f6368; }
+.codex-legend span { display: flex; align-items: center; gap: 6px; }
+.codex-legend .swatch {
+  width: 18px;
+  height: 4px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.codex-legend .type1 { background: #1a73e8; }
+.codex-legend .type0 { background: #f29900; }
+@media (prefers-color-scheme: dark) {
+  .codex-legend { background: rgba(32, 33, 36, 0.92); color: #e8eaed; }
+}
 .credit {
   position: absolute;
   z-index: 4;

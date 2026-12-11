@@ -112,6 +112,17 @@ const mapApi = createMap(document.getElementById("map"), {
   },
 });
 
+const codexToggle = document.getElementById("codex-toggle");
+if (codexToggle) {
+  codexToggle.addEventListener("click", () => {
+    const on = codexToggle.getAttribute("aria-pressed") !== "true";
+    codexToggle.setAttribute("aria-pressed", on ? "true" : "false");
+    for (const id of ["codex-0", "codex-1"]) {
+      if (mapApi.map.getLayer(id)) mapApi.map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+    }
+  });
+}
+
 const sheet = createSheet({
   places: () => state.places,
   color: colorFor,
