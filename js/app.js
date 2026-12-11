@@ -1,5 +1,4 @@
 import { createMap } from "./map.js";
-import { installOriginalToggle } from "./original-toggle.js";
 import { createSheet } from "./sheet.js";
 
 const LAYER_KEY = "leonida-map-layers-v1";
@@ -112,7 +111,6 @@ const mapApi = createMap(document.getElementById("map"), {
     markReady();
   },
 });
-installOriginalToggle(mapApi);
 
 const sheet = createSheet({
   places: () => state.places,

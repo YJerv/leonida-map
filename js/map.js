@@ -278,9 +278,9 @@ export function createMap(container, hooks) {
           id: "tiles",
           type: "raster",
           source: "raster",
-          layout: { visibility: "none" },
+          layout: { visibility: "visible" },
           paint: {
-            "raster-opacity": 0.82,
+            "raster-opacity": 1,
             "raster-fade-duration": 0,
             "raster-resampling": "linear",
           },
@@ -476,8 +476,12 @@ export function createMap(container, hooks) {
     for (const id of sources) {
       const source = { type: "geojson", data: empty };
       // Keep drawing past the tiled zoom, down to the 20 m scale.
-      if (id === "roads" || id === "roads-surface" || id === "roads-gap" || id === "buildings" || id === "rail" || id === "rail-ticks" || id === "motorways-fill") source.maxzoom = 16;
-      if (id === "motorways") source.tolerance = 0;
+      if (id === "roads" || id === "roads-surface" || id === "roads-gap" || id === "buildings" || id === "rail" || id === "rail-ticks") source.maxzoom = 16;
+      if (id === "motorways" || id === "motorways-fill") {
+        source.tolerance = 0;
+        source.maxzoom = 19;
+        source.buffer = 256;
+      }
       map.addSource(id, source);
     }
     const palette = vectorPalette(darkScheme());
@@ -636,49 +640,50 @@ export function createMap(container, hooks) {
     road("road-primary", "roads", "primary", "road", 8, "fill", 22, null, 1.2);
     road("road-primary-late-case", "roads", "primary", "casing", 11, "casing", null, 22);
     road("road-primary-late", "roads", "primary", "road", 11, "fill", null, 22);
-    const motorWidth = (pixels) => ["interpolate", ["linear"], ["zoom"], 8, pixels, 11, pixels * 1.7, 12.2, pixels * 2.2];
-    const motorFade = ["interpolate", ["linear"], ["zoom"], 11.4, 1, 12.2, 0];
+    // Lines stay solid until the carriageway polygons are already opaque.
+    const motorWidth = (pixels) => ["interpolate", ["linear"], ["zoom"], 7.25, pixels, 11, pixels * 1.85, 13, pixels * 2.5];
+    const motorFade = ["interpolate", ["linear"], ["zoom"], 12.4, 1, 13.6, 0];
     map.addLayer({
       id: "road-motor-case",
       type: "line",
       source: "motorways",
-      maxzoom: 12.4,
+      maxzoom: 13.8,
       filter: ["==", ["get", "kind"], "motorway"],
-      layout: { "line-cap": "butt", "line-join": "round" },
+      layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": palette.motorCase,
-        "line-width": motorWidth(2.3),
+        "line-color": "#185ABC",
+        "line-width": motorWidth(3.4),
         "line-opacity": motorFade,
       },
     });
-    vectorColors.push(["road-motor-case", "line-color", "motorCase"]);
     map.addLayer({
       id: "road-motor",
       type: "line",
       source: "motorways",
-      maxzoom: 12.4,
+      maxzoom: 13.8,
       filter: ["==", ["get", "kind"], "motorway"],
-      layout: { "line-cap": "butt", "line-join": "round" },
+      layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": palette.motor,
-        "line-width": motorWidth(1.5),
+        "line-color": "#8AB4F8",
+        "line-width": motorWidth(2.15),
         "line-opacity": motorFade,
       },
     });
-    vectorColors.push(["road-motor", "line-color", "motor"]);
     map.addLayer({
       id: "vec-motorways",
       type: "fill",
       source: "motorways-fill",
-      minzoom: 11.4,
+      minzoom: 11.6,
       paint: {
-        "fill-color": palette.motor,
-        "fill-outline-color": palette.motorCase,
-        "fill-opacity": ["interpolate", ["linear"], ["zoom"], 11.4, 0, 12.2, 1],
+        "fill-color": "#8AB4F8",
+        "fill-outline-color": "#185ABC",
+        "fill-opacity": ["interpolate", ["linear"], ["zoom"], 11.6, 0, 13.2, 1],
       },
     });
-    vectorColors.push(["vec-motorways", "fill-color", "motor"]);
-    vectorColors.push(["vec-motorways", "fill-outline-color", "motorCase"]);
+    for (const id of ["vec-land-far", "vec-land", "vec-green-far", "vec-green", "vec-urban-far", "vec-urban", "vec-roads-surface", "vec-buildings", "vec-buildings-line", "road-gap-case", "road-gap", "rail-line", "rail-ticks", "road-track", "road-minor-case", "road-minor", "road-secondary-case", "road-secondary", "road-primary-case", "road-primary", "road-primary-late-case", "road-primary-late"]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
+    }
+    if (map.getLayer("road-motor-case")) map.moveLayer("tiles", "road-motor-case");
   }
 
   function loadVectorData() {
@@ -697,8 +702,8 @@ export function createMap(container, hooks) {
       ["buildings", "data/vector/buildings.json?v=13"],
       ["rail", "data/vector/rail.json?v=13"],
       ["rail-ticks", "data/vector/rail-ticks.json?v=13"],
-      ["motorways", "data/vector/motorways.json?v=15"],
-      ["motorways-fill", "data/vector/motorways-fill.json?v=15"],
+      ["motorways", "data/vector/motorways.json?v=25"],
+      ["motorways-fill", "data/vector/motorways-fill.json?v=25"],
     ];
     Promise.all(first.map(([source, file]) => take(source, file))).catch((error) => console.error(error));
     const rest = () => {
@@ -1006,11 +1011,9 @@ export function createMap(container, hooks) {
     show(["label-d11", "label-d12", "label-d13"], flags.districts);
     show(["pin-labels"], flags.pinLabels);
     if (map.getLayer("tiles")) {
-      const on = flags.overlay || original.on;
-      map.setLayoutProperty("tiles", "visibility", on ? "visible" : "none");
-      map.setPaintProperty("tiles", "raster-opacity", original.on ? original.opacity : 0.82);
-      if (original.on && map.getLayer("road-motor-case")) map.moveLayer("tiles", "road-motor-case");
-      else if (on && map.getLayer("vec-roads-surface")) map.moveLayer("tiles", "vec-roads-surface");
+      map.setLayoutProperty("tiles", "visibility", "visible");
+      map.setPaintProperty("tiles", "raster-opacity", 1);
+      if (map.getLayer("road-motor-case")) map.moveLayer("tiles", "road-motor-case");
       for (const id of ["pins", "pin-labels", "pins-drop", "label-leonida", "label-region", "label-county-fade", "label-county", "label-town", "label-d11", "label-d12", "label-d13", "selected-pin"]) {
         if (map.getLayer(id)) map.moveLayer(id);
       }

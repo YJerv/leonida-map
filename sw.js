@@ -1,4 +1,4 @@
-const CACHE = "leonida-map-v23";
+const CACHE = "leonida-map-v25";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll([
