@@ -8,6 +8,7 @@ const OCEAN = "#4991a9";
 const RAW_TILES = "https://map-tiles.b-cdn.net/assets/gtavi/day/{z}/{x}_{y}.jpg";
 
 function vectorPalette(dark) {
+  const contrast = window.matchMedia("(prefers-contrast: more)").matches;
   if (dark) {
     return {
       water: "#17263C",
@@ -22,15 +23,18 @@ function vectorPalette(dark) {
       motorCase: "#669DF6",
       building: "#3A4C60",
       buildingCase: "#243044",
-      rail: "#B7BDC8",
-      railTick: "#D5D9E0",
+      rail: contrast ? "#FFFFFF" : "#E4E8EE",
+      railTick: contrast ? "#FFFFFF" : "#C5CDD6",
+      railCase: contrast ? "#000000" : "#0E1520",
+      hierRoad: contrast ? "#FFFFFF" : "#F4F6F8",
+      hierCase: contrast ? "#D5DDE6" : "#8B97A6",
       roadSurface: "#E8EAED",
       roadSurfaceCase: "#2A3544",
     };
   }
   return {
     water: "#AADAFF",
-      land: "#EEF0F2",
+    land: "#EEF0F2",
     urban: "#EEF0F2",
     park: "#C8EFD4",
     sand: "#FAF2C7",
@@ -41,8 +45,11 @@ function vectorPalette(dark) {
     motorCase: "#7FA6E0",
     building: "#D5D9DF",
     buildingCase: "#BDC3CB",
-    rail: "#5C6770",
-    railTick: "#4B5563",
+    rail: contrast ? "#202124" : "#5C6770",
+    railTick: contrast ? "#202124" : "#4B5563",
+    railCase: "#FFFFFF",
+    hierRoad: "#FFFFFF",
+      hierCase: contrast ? "#202124" : "#5C636A",
     roadSurface: "#FFFFFF",
     roadSurfaceCase: "#D0D4D9",
   };
@@ -472,7 +479,7 @@ export function createMap(container, hooks) {
 
   function addVectorLayers() {
     const empty = { type: "FeatureCollection", features: [] };
-    const sources = ["land-far", "land-detail", "green-far", "green-detail", "urban-far", "urban-detail", "sand", "roads", "roads-surface", "roads-gap", "buildings", "rail", "rail-ticks", "motorways", "motorways-fill"];
+    const sources = ["land-far", "land-detail", "green-far", "green-detail", "urban-far", "urban-detail", "sand", "roads", "roads-surface", "roads-gap", "buildings", "rail", "rail-ticks", "motorways", "motorways-fill", "roads-hierarchy", "road-names"];
     for (const id of sources) {
       const source = { type: "geojson", data: empty };
       // Keep drawing past the tiled zoom, down to the 20 m scale.
@@ -602,14 +609,26 @@ export function createMap(container, hooks) {
     });
     vectorColors.push(["road-gap", "line-color", "road"]);
     map.addLayer({
+      id: "rail-case",
+      type: "line",
+      source: "rail",
+      minzoom: 9,
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": palette.railCase,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.8, 13, 3.6, 16, 4.8],
+      },
+    });
+    vectorColors.push(["rail-case", "line-color", "railCase"]);
+    map.addLayer({
       id: "rail-line",
       type: "line",
       source: "rail",
       minzoom: 9,
-      layout: { "line-cap": "butt", "line-join": "bevel" },
+      layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": palette.rail,
-        "line-width": ["interpolate", ["linear"], ["zoom"], 9, 1.15, 13, 1.5, 16, 2, 18, 2.6],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 9, 1.35, 13, 1.7, 16, 2.2, 18, 2.6],
       },
     });
     vectorColors.push(["rail-line", "line-color", "rail"]);
@@ -630,12 +649,60 @@ export function createMap(container, hooks) {
     road("road-track", "roads", "track", "track", 15.2, "fill");
     road("road-minor-case", "roads", "minor", "casing", 13.6, "casing");
     road("road-minor", "roads", "minor", "road", 13.6, "fill");
-    road("road-secondary-case", "roads", "secondary", "casing", 12.6, "casing");
-    road("road-secondary", "roads", "secondary", "road", 12.6, "fill");
-    road("road-primary-case", "roads", "primary", "casing", 8, "casing", 22, null, 1.85);
-    road("road-primary", "roads", "primary", "road", 8, "fill", 22, null, 1.2);
-    road("road-primary-late-case", "roads", "primary", "casing", 11, "casing", null, 22);
-    road("road-primary-late", "roads", "primary", "road", 11, "fill", null, 22);
+    // Far and mid zoom use the collapsed graph (one centreline per road).
+    // These lines are gone by zoom 14, where the v15 carriageway polygons take over.
+    const hierWidth = (base) => ["interpolate", ["linear"], ["zoom"], 8, base, 11, base * 1.45, 13.2, base * 1.85];
+    const hierFade = ["interpolate", ["linear"], ["zoom"], 7.8, 0, 8.7, 1, 12.8, 1, 14, 0];
+    const hierSecFade = ["interpolate", ["linear"], ["zoom"], 10.6, 0, 11.5, 1, 12.8, 1, 14, 0];
+    const hierarchy = (id, kind, key, width, opacity) => {
+      map.addLayer({
+        id,
+        type: "line",
+        source: "roads-hierarchy",
+        maxzoom: 14.05,
+        filter: ["==", ["get", "kind"], kind],
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": palette[key],
+          "line-width": width,
+          "line-opacity": opacity,
+        },
+      });
+      vectorColors.push([id, "line-color", key]);
+    };
+    hierarchy("hier-grid-case", "grid", "hierCase", hierWidth(2.05), hierSecFade);
+    hierarchy("hier-grid", "grid", "hierRoad", hierWidth(1.15), hierSecFade);
+    hierarchy("hier-primary-case", "primary", "casing", hierWidth(2.2), hierFade);
+    hierarchy("hier-primary", "primary", "road", hierWidth(1.25), hierFade);
+    hierarchy("hier-secondary-case", "secondary", "hierCase", hierWidth(2.05), hierSecFade);
+    hierarchy("hier-secondary", "secondary", "hierRoad", hierWidth(1.15), hierSecFade);
+    const roadName = (id, kind, minzoom) => {
+      map.addLayer({
+        id,
+        type: "symbol",
+        source: "road-names",
+        minzoom,
+        filter: ["==", ["get", "kind"], kind],
+        layout: {
+          "symbol-placement": "line",
+          "text-field": ["get", "name"],
+          "text-font": ["Open Sans Regular"],
+          "text-size": 12,
+          "text-max-angle": 28,
+          "text-padding": 10,
+          "symbol-spacing": 320,
+        },
+        paint: {
+          "text-color": "#3C4043",
+          "text-halo-color": "#ffffff",
+          "text-halo-width": 1.5,
+        },
+      });
+    };
+    roadName("road-name-primary", "primary", 11);
+    roadName("road-name-secondary", "secondary", 12.8);
+    roadName("road-name-residential", "residential", 14.8);
+    roadName("road-name-motorway", "motorway", 11);
     const motorWidth = (pixels) => ["interpolate", ["linear"], ["zoom"], 8, pixels, 11, pixels * 1.7, 12.2, pixels * 2.2];
     const motorFade = ["interpolate", ["linear"], ["zoom"], 11.4, 1, 12.2, 0];
     map.addLayer({
@@ -681,6 +748,7 @@ export function createMap(container, hooks) {
     vectorColors.push(["vec-motorways", "fill-outline-color", "motorCase"]);
   }
 
+  let roadGraph = null;
   function loadVectorData() {
     const take = async (source, file) => {
       const response = await fetch(file);
@@ -695,12 +763,31 @@ export function createMap(container, hooks) {
       ["roads-surface", "data/vector/roads-surface.json?v=13"],
       ["roads-gap", "data/vector/roads-gap.json?v=13"],
       ["buildings", "data/vector/buildings.json?v=13"],
-      ["rail", "data/vector/rail.json?v=13"],
-      ["rail-ticks", "data/vector/rail-ticks.json?v=13"],
+      ["rail", "data/vector/rail.json?v=22"],
+      ["rail-ticks", "data/vector/rail-ticks.json?v=22"],
       ["motorways", "data/vector/motorways.json?v=15"],
       ["motorways-fill", "data/vector/motorways-fill.json?v=15"],
+      ["roads-hierarchy", "data/vector/roads-hierarchy.json?v=22"],
     ];
-    Promise.all(first.map(([source, file]) => take(source, file))).catch((error) => console.error(error));
+    Promise.all(first.map(([source, file]) => take(source, file))).then(() => {
+      // Names and the routable graph wait until the streets, land and motorways
+      // are already in. Neither is drawn as a line at close zoom.
+      fetch("data/vector/road-names.json?v=22").then((response) => response.ok ? response.json() : null).then((data) => {
+        if (data) map.getSource("road-names")?.setData(data);
+      }).catch((error) => console.error(error));
+      // After the opening view's files are in, yield once so that view can paint,
+      // then fetch the routable graph. It is not a line layer.
+      let graphStarted = false;
+      const startGraph = () => {
+        if (graphStarted) return;
+        graphStarted = true;
+        fetch("data/roads-graph.json?v=22").then((response) => response.ok ? response.json() : null).then((data) => {
+          roadGraph = data;
+        }).catch((error) => console.error(error));
+      };
+      map.once("idle", startGraph);
+      setTimeout(startGraph, 60);
+    }).catch((error) => console.error(error));
     const rest = () => {
       const later = [
         ["land-detail", "data/vector/land-detail.json"],
@@ -1054,6 +1141,15 @@ export function createMap(container, hooks) {
       map.setPaintProperty(id, "text-halo-color", pinText ? (dark ? "#202124" : "#ffffff") : halo);
       map.setPaintProperty(id, "text-halo-width", pinText ? (dark ? 1.7 : 1.45) : haloWidth);
       map.setLayoutProperty(id, "text-size", size * scale);
+    }
+    const contrast = window.matchMedia("(prefers-contrast: more)").matches;
+    const nameSize = 12 * scale;
+    for (const id of ["road-name-primary", "road-name-secondary", "road-name-residential", "road-name-motorway"]) {
+      if (!map.getLayer(id)) continue;
+      map.setLayoutProperty(id, "text-size", contrast ? Math.max(nameSize, 14) : nameSize);
+      map.setPaintProperty(id, "text-color", dark || contrast ? (dark ? "#FFFFFF" : "#202124") : "#3C4043");
+      map.setPaintProperty(id, "text-halo-color", dark ? "#101820" : "#ffffff");
+      map.setPaintProperty(id, "text-halo-width", contrast ? 2.4 : 1.6);
     }
   }
 
